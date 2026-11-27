@@ -15,8 +15,22 @@ services:
     environment:
       MONGODB_URI: mongodb://mongodb:27017
       DATABASE_NAME: ${DATABASE_NAME:-thread_trace}
+      REPOSITORY_BACKEND: ${REPOSITORY_BACKEND:-mongodb}
+      SCANNER_MODE: ${SCANNER_MODE:-production}
+      SCAN_INLINE: ${SCAN_INLINE:-false}
+      SCAN_TIMEOUT_SECONDS: ${SCAN_TIMEOUT_SECONDS:-300}
+      MAX_CONCURRENT_SCANS: ${MAX_CONCURRENT_SCANS:-2}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       UPLOAD_DIRECTORY: /tmp/thread-trace/uploads
       MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-104857600}
+      MAX_EXTRACTED_SIZE: ${MAX_EXTRACTED_SIZE:-262144000}
+      MAX_ARCHIVE_ENTRIES: ${MAX_ARCHIVE_ENTRIES:-5000}
+      MAX_COMPRESSION_RATIO: ${MAX_COMPRESSION_RATIO:-100.0}
+      MAX_ENTRY_SIZE: ${MAX_ENTRY_SIZE:-52428800}
+      AI_ENABLED: ${AI_ENABLED:-true}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
