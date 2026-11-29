@@ -1,9 +1,10 @@
 import asyncio
 import logging
+import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from fastapi import BackgroundTasks, UploadFile
 
@@ -16,10 +17,10 @@ from app.schemas.finding import public_finding
 from app.schemas.report import public_report
 from app.schemas.scan import public_scan
 from app.services.extraction_service import extract_archive
-from app.services.report_service import build_report
+from app.services.report_service import build_report, compute_security_score, scanner_coverage, severity_counts
 from app.services.scanner_adapter import run_scanners
 from app.services.upload_service import receive_archive
-from app.utils.file_utils import cleanup_scan_files
+from app.utils.file_utils import cleanup_scan_files, sweep_scan_directories
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,8 @@ class ScanService:
         self._semaphores: WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = (
             WeakKeyDictionary()
         )
+        self._scan_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._active_scans: set[str] = set()
         self._background_tasks: set[asyncio.Task[None]] = set()
 
     def _get_semaphore(self) -> asyncio.Semaphore:
@@ -43,19 +46,41 @@ class ScanService:
             return semaphore
         return entry[1]
 
+    def _scan_lock(self, scan_id: str) -> asyncio.Lock:
+        lock = self._scan_locks.get(scan_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._scan_locks[scan_id] = lock
+        return lock
+
+    def sweep_orphans(self) -> None:
+        for root, ttl in (
+            (settings.upload_directory, settings.upload_ttl_seconds),
+            (settings.workspace_base_dir, settings.workspace_ttl_seconds),
+        ):
+            sweep_scan_directories(Path(root), ttl, self._active_scans)
+
     async def create_scan(
         self,
         upload: UploadFile,
         background_tasks: BackgroundTasks | None = None,
     ) -> dict:
         scan_id = uuid.uuid4().hex
-        archive_file, filename = await receive_archive(upload, scan_id, settings)
-        now = _now()
+        self._active_scans.add(scan_id)
+        try:
+            archive_file, filename = await receive_archive(upload, scan_id, settings)
+        except BaseException:
+            self._active_scans.discard(scan_id)
+            raise
+        created_at = datetime.now(timezone.utc)
+        now = created_at.isoformat()
         initial_doc = {
             "scan_id": scan_id,
             "status": "pending",
+            "phase": "queued",
             "filename": filename,
             "created_at": now,
+            "_expires_at": created_at + timedelta(days=30),
             "updated_at": now,
             "finding_count": 0,
             "error": None,
@@ -68,7 +93,8 @@ class ScanService:
         repo = get_repository()
         try:
             await repo.insert_scan(initial_doc)
-        except Exception:
+        except BaseException:
+            self._active_scans.discard(scan_id)
             cleanup_scan_files(Path(settings.upload_directory), scan_id)
             raise
 
@@ -91,7 +117,9 @@ class ScanService:
         upload_root = Path(settings.upload_directory)
         semaphore = self._get_semaphore()
 
-        async with semaphore:
+        async with self._scan_lock(scan_id), semaphore:
+            self._active_scans.add(scan_id)
+            scan_started = time.perf_counter()
             try:
                 existing = await repo.get_scan(scan_id)
                 if existing is None:
@@ -100,19 +128,31 @@ class ScanService:
 
                 await repo.update_scan(
                     scan_id,
-                    {"status": "processing", "updated_at": _now()},
+                    {"status": "processing", "phase": "extracting", "updated_at": _now()},
                 )
 
                 workspace = await extract_archive(archive_file, scan_id, settings)
+                await repo.update_scan(scan_id, {"phase": "scanning", "updated_at": _now()})
                 findings, warnings, scanner_summaries = await run_scanners(workspace, scan_id)
-                explained_findings, ai_status = await get_ai_service().explain(findings)
+                await repo.update_scan(scan_id, {"phase": "enriching", "updated_at": _now()})
+                explained_findings, ai_status = findings, "skipped_mock"
+                if existing.get("scanner_mode") == "production":
+                    explained_findings, ai_status = await get_ai_service().explain(findings)
+                await repo.update_scan(scan_id, {"phase": "reporting", "updated_at": _now()})
 
                 serialized_findings = [public_finding(finding.model_dump()) for finding in explained_findings]
                 await repo.replace_findings(scan_id, serialized_findings)
 
-                latest_scan = await repo.get_scan(scan_id) or existing
+                coverage = scanner_coverage(scanner_summaries, warnings, existing.get("scanner_mode"))
+                metrics = {
+                    "duration_seconds": round(time.perf_counter() - scan_started, 3),
+                    "files_scanned": None,
+                    "scanner_coverage": coverage,
+                    "severity_counts": severity_counts(explained_findings),
+                    "security_score": compute_security_score(explained_findings) if coverage == "complete" else None,
+                }
                 report_envelope = build_report(
-                    latest_scan,
+                    {**existing, **metrics},
                     explained_findings,
                     ai_status=ai_status,
                     warnings=warnings,
@@ -124,19 +164,23 @@ class ScanService:
                     scan_id,
                     {
                         "status": "completed",
+                        "phase": "completed",
                         "updated_at": _now(),
                         "finding_count": len(serialized_findings),
                         "error": None,
                         "ai_status": ai_status,
                         "warnings": warnings,
                         "scanner_results": [summary.model_dump() for summary in scanner_summaries],
+                        **metrics,
                     },
                 )
                 logger.info(
-                    "Completed scan %s with %s findings (ai_status=%s)",
+                    "Completed scan %s with %s findings (ai_status=%s, duration=%.3fs, score=%s)",
                     scan_id,
                     len(serialized_findings),
                     ai_status,
+                    metrics["duration_seconds"],
+                    metrics["security_score"],
                 )
             except Exception as exc:
                 safe_error = (
@@ -151,6 +195,8 @@ class ScanService:
                         scan_id,
                         {
                             "status": "failed",
+                            "phase": "failed",
+                            "duration_seconds": round(time.perf_counter() - scan_started, 3),
                             "updated_at": _now(),
                             "error": safe_error,
                             "ai_status": "skipped_failed",
@@ -163,7 +209,12 @@ class ScanService:
                         type(update_exc).__name__,
                     )
             finally:
-                cleanup_scan_files(upload_root, scan_id)
+                self._active_scans.discard(scan_id)
+                for root in (upload_root, Path(settings.workspace_base_dir)):
+                    try:
+                        cleanup_scan_files(root, scan_id)
+                    except OSError as exc:
+                        logger.warning("Temporary-file cleanup failed for scan %s: %s", scan_id, type(exc).__name__)
 
     async def get_scan(self, scan_id: str) -> dict:
         doc = await get_repository().get_scan(scan_id)
@@ -182,10 +233,15 @@ class ScanService:
         return [public_scan(row) for row in rows]
 
     async def delete_scan(self, scan_id: str) -> None:
-        deleted = await get_repository().delete_scan(scan_id)
-        cleanup_scan_files(Path(settings.upload_directory), scan_id)
-        if not deleted:
-            raise ScanNotFoundError()
+        async with self._scan_lock(scan_id):
+            repo = get_repository()
+            if await repo.get_scan(scan_id) is None:
+                raise ScanNotFoundError()
+            for root in (settings.upload_directory, settings.workspace_base_dir):
+                cleanup_scan_files(Path(root), scan_id)
+            self._active_scans.discard(scan_id)
+            if not await repo.delete_scan(scan_id):
+                raise ScanNotFoundError()
 
     async def list_findings(self, scan_id: str, filters: dict) -> list[dict]:
         repo = get_repository()

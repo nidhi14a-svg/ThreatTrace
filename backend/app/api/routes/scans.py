@@ -14,7 +14,7 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 async def create_scan(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
     scan = await get_scan_service().create_scan(file, background_tasks=background_tasks)
     status_code = 201 if settings.scan_inline else 202
-    message = "Scan completed" if settings.scan_inline else "Scan upload accepted"
+    message = "Scan processed" if settings.scan_inline else "Scan upload accepted"
     return JSONResponse(status_code=status_code, content=success(scan, message=message))
 
 

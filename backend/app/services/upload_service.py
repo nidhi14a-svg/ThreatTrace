@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from pathlib import Path
 
@@ -27,12 +28,12 @@ async def receive_archive(upload: UploadFile, scan_id: str, config: Settings) ->
 
     root = Path(config.upload_directory)
     destination_dir = scan_directory(root, scan_id)
-    destination_dir.mkdir(parents=True, exist_ok=True)
+    destination_dir.mkdir(parents=True, mode=0o700, exist_ok=False)
     destination = archive_path(root, scan_id)
     total = 0
     magic_checked = False
     try:
-        with destination.open("wb") as handle:
+        with destination.open("xb") as handle:
             while True:
                 chunk = await upload.read(CHUNK_SIZE)
                 if not chunk:
@@ -47,8 +48,13 @@ async def receive_archive(upload: UploadFile, scan_id: str, config: Settings) ->
                 handle.write(chunk)
         if total <= 0:
             raise UploadRejected("The uploaded archive is empty.")
-        validate_zip_file(destination, config)
-    except Exception:
+        validation = asyncio.create_task(asyncio.to_thread(validate_zip_file, destination, config))
+        try:
+            await asyncio.shield(validation)
+        except asyncio.CancelledError:
+            await asyncio.gather(validation, return_exceptions=True)
+            raise
+    except BaseException:
         _remove_failed_upload(destination_dir)
         raise
     logger.info("Accepted archive for scan %s (%s bytes)", scan_id, total)

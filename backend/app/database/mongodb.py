@@ -17,6 +17,7 @@ def get_client() -> AsyncIOMotorClient:
     if _client is None:
         _client = AsyncIOMotorClient(
             settings.mongodb_uri,
+            connect=False,
             serverSelectionTimeoutMS=settings.mongodb_timeout_ms,
             uuidRepresentation="standard",
         )
@@ -38,6 +39,8 @@ class MongoRepository:
         await self.database.scans.create_index("scan_id", unique=True)
         await self.database.findings.create_index("scan_id")
         await self.database.reports.create_index("scan_id", unique=True)
+        for collection in (self.database.scans, self.database.findings, self.database.reports):
+            await collection.create_index("_expires_at", expireAfterSeconds=0)
 
     async def ping(self) -> bool:
         await self.client.admin.command("ping")
@@ -106,10 +109,14 @@ class MongoRepository:
             await self.database.findings.delete_many({"scan_id": scan_id})
             if not findings:
                 return
+            scan = await self.get_scan(scan_id)
+            if scan is None:
+                raise PersistenceError()
             documents = []
             for finding in findings:
                 document = dict(finding)
                 document["scan_id"] = scan_id
+                document["_expires_at"] = scan.get("_expires_at")
                 documents.append(document)
             await self.database.findings.insert_many(documents)
         except Exception as exc:
@@ -127,9 +134,12 @@ class MongoRepository:
 
     async def save_report(self, scan_id: str, report: dict) -> None:
         try:
+            scan = await self.get_scan(scan_id)
+            if scan is None:
+                raise PersistenceError()
             await self.database.reports.replace_one(
                 {"scan_id": scan_id},
-                {"scan_id": scan_id, "report": report},
+                {"scan_id": scan_id, "report": report, "_expires_at": scan.get("_expires_at")},
                 upsert=True,
             )
         except Exception as exc:

@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from app.core.config import settings
+
 from app.scanners.base_scanner import BaseScanner
 from app.schemas.scan import ScannerExecutionResult
 from app.services.scanner_adapter import (
@@ -15,6 +17,10 @@ from app.services.scanner_adapter import (
 
 
 class _LegacyListScanner(BaseScanner):
+    @property
+    def name(self) -> str:
+        return "legacy"
+
     async def scan(self, workspace: str) -> list[dict]:
         return [
             {
@@ -31,6 +37,10 @@ class _LegacyListScanner(BaseScanner):
 
 
 class _StructuredScanner(BaseScanner):
+    @property
+    def name(self) -> str:
+        return "structured"
+
     async def scan(self, workspace: str) -> ScannerExecutionResult:
         return ScannerExecutionResult(
             scanner_name="structured",
@@ -53,11 +63,19 @@ class _StructuredScanner(BaseScanner):
 
 
 class _CrashingScanner(BaseScanner):
+    @property
+    def name(self) -> str:
+        return "crashing"
+
     async def scan(self, workspace: str) -> list[dict]:
         raise RuntimeError("boom")
 
 
 class _SlowScanner(BaseScanner):
+    @property
+    def name(self) -> str:
+        return "slow"
+
     async def scan(self, workspace: str) -> list[dict]:
         await asyncio.sleep(5)
         return []
@@ -137,7 +155,7 @@ def test_normalize_raw_finding_confidence_and_domain():
 
 
 @pytest.mark.anyio
-async def test_mock_and_production_stub_scanners(tmp_path: Path):
+async def test_mock_and_production_registration(tmp_path: Path):
     (tmp_path / "app.py").write_text("SECRET_KEY = 'demo'\n", encoding="utf-8")
     (tmp_path / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
 
@@ -146,11 +164,44 @@ async def test_mock_and_production_stub_scanners(tmp_path: Path):
     assert mock_result.status == "success"
     assert len(mock_result.findings) >= 3
 
-    prod_findings, prod_warnings, prod_summaries = await run_scanners(
-        tmp_path,
-        "prod1234",
-        scanners=production_scanners(),
+    names = ["semgrep", "bandit", "secrets", "dependency", "custom-rules"]
+    assert [(name, scanner.name) for name, scanner in production_scanners()] == [(name, name) for name in names]
+
+
+def test_normalization_preserves_metadata_and_bounds_evidence():
+    finding = normalize_raw_finding(
+        {
+            "rule_id": "DEMO", "domain": "Authentication & Access Control",
+            "file": "src/app.py", "evidence": "sample " * 200,
+            "raw_category": "authentication", "metadata": {"cwe_id": 287},
+            "remediation": "Require authentication.",
+        },
+        scanner_name="custom-rules", scan_id="scan1234", index=0,
     )
-    assert prod_findings == []
-    assert prod_warnings == []
-    assert [s.scanner_name for s in prod_summaries] == ["semgrep", "bandit", "secrets", "dependency"]
+    assert finding is not None
+    assert finding.cwe == "CWE-287"
+    assert finding.raw_category == "authentication"
+    assert finding.recommendation == "Require authentication."
+    assert len(finding.evidence) == 1000
+
+
+@pytest.mark.anyio
+async def test_missing_production_tools_keep_custom_findings(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "scanner_mode", "production")
+    monkeypatch.setattr("app.services.scanner_adapter.shutil.which", lambda _path: None)
+
+    async def custom_worker(workspace, _timeout):
+        assert workspace == tmp_path
+        finding = {
+            "rule_id": "CUSTOM-001", "file": "src/app.py", "line": 1, "severity": "high",
+            "domain": "Web Application Security", "recommendation": "Validate the input.",
+        }
+        return {"status": "success", "findings": [finding, finding]}
+
+    monkeypatch.setattr("app.services.scanner_adapter._run_custom_worker", custom_worker)
+    findings, warnings, summaries = await run_scanners(tmp_path, "scan1234")
+
+    assert [item.status for item in summaries] == ["failed"] * 4 + ["success"]
+    assert len(warnings) == 4
+    assert [item.rule_id for item in findings] == ["CUSTOM-001"]
+    assert findings[0].recommendation == "Validate the input."

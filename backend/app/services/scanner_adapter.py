@@ -21,26 +21,27 @@ Temporary compatibility with raw ``list[dict]`` return values is retained.
 
 Registered production scanners, in call order:
 
-    SemgrepScanner, BanditScanner, SecretsScanner, DependencyScanner
-
-``custom_rules`` is intentionally not loaded until Person 3 exports a scanner.
+    SemgrepScanner, BanditScanner, SecretsScanner, DependencyScanner, CustomRulesScanner
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
 from app.core.security import clamp_text, redact_text
-from app.scanners.bandit_scanner import BanditScanner
 from app.scanners.base_scanner import BaseScanner
-from app.scanners.dependency_scanner import DependencyScanner
-from app.scanners.secrets_scanner import SecretsScanner
-from app.scanners.semgrep_scanner import SemgrepScanner
+from app.scanners.custom_rules import CustomRulesScanner
+from app.scanners.suppression import deduplicate_findings
+from app.scanners.worker_runner import get_available_scanners
 from app.schemas.finding import Finding, FindingConfidence, FindingSeverity
 from app.schemas.scan import (
     ScannerExecutionResult,
@@ -110,6 +111,10 @@ class MockScanner(BaseScanner):
 
     It does not read file contents and does not call Person 3's scanners.
     """
+
+    @property
+    def name(self) -> str:
+        return "mock"
 
     async def scan(self, workspace: str) -> ScannerExecutionResult:
         started = time.perf_counter()
@@ -201,12 +206,8 @@ class MockScanner(BaseScanner):
 
 
 def production_scanners() -> list[tuple[str, BaseScanner]]:
-    return [
-        ("semgrep", SemgrepScanner()),
-        ("bandit", BanditScanner()),
-        ("secrets", SecretsScanner()),
-        ("dependency", DependencyScanner()),
-    ]
+    timeout = min(settings.scanner_timeout_seconds, settings.scan_timeout_seconds)
+    return [(scanner.name, scanner) for scanner in get_available_scanners(timeout).values()]
 
 
 def scanners_for_mode(mode: str | None = None) -> list[tuple[str, BaseScanner]]:
@@ -286,49 +287,65 @@ async def run_scanners(
     findings: list[Finding] = []
     warnings: list[str] = []
     summaries: list[ScannerExecutionSummary] = []
-    per_scanner_timeout = max(1, settings.scan_timeout_seconds)
     active_scanners = scanners if scanners is not None else scanners_for_mode()
-    limit_reached = False
+    production = scanners is None and settings.scanner_mode == "production"
+    budget = min(settings.scanner_timeout_seconds, settings.scan_timeout_seconds)
 
-    for name, scanner in active_scanners:
+    async def execute(name: str, scanner: BaseScanner) -> ScannerExecutionResult:
         started = time.perf_counter()
+        error = None
         try:
-            raw_output = await asyncio.wait_for(scanner.scan(str(workspace)), timeout=per_scanner_timeout)
+            if production and hasattr(scanner, "binary_path"):
+                binary = shutil.which(scanner.binary_path)
+                if not binary or (Path(binary).suffix.lower() in {".bat", ".cmd"}):
+                    return ScannerExecutionResult(scanner_name=name, status="failed", error="Scanner executable unavailable.")
+                scanner.binary_path = str(Path(binary).resolve())
+                scanner.timeout_seconds = min(scanner.timeout_seconds, budget)
+                if name == "semgrep":
+                    rules = Path(scanner.rules)
+                    if not rules.is_file() and not rules.is_dir():
+                        return ScannerExecutionResult(scanner_name=name, status="failed", error="Semgrep requires a trusted local rules file or directory.")
+                    scanner.rules = str(rules.resolve())
+                if name == "dependency":
+                    scanner.offline = True
+                if getattr(scanner, "config_path", None):
+                    scanner.config_path = str(Path(scanner.config_path).resolve())
+                # CLI adapters own their subprocess timeout and reap their children.
+                raw = await scanner.scan(str(workspace))
+            elif production and isinstance(scanner, CustomRulesScanner):
+                raw = await _run_custom_worker(workspace, budget)
+            else:
+                raw = await asyncio.wait_for(scanner.scan(str(workspace)), timeout=budget)
+            return coerce_scanner_result(raw, default_name=name, elapsed_seconds=time.perf_counter() - started)
         except TimeoutError:
-            elapsed = round(time.perf_counter() - started, 4)
-            logger.error("Scanner %s timed out for scan %s", name, scan_id)
-            warnings.append(f"{name} timed out")
-            summaries.append(
-                ScannerExecutionSummary(
-                    scanner_name=name,
-                    status="failed",
-                    finding_count=0,
-                    duration_seconds=elapsed,
-                    error="Scanner timed out.",
-                )
-            )
-            continue
+            error = "Scanner timed out."
         except Exception as exc:
-            elapsed = round(time.perf_counter() - started, 4)
             logger.error("Scanner %s failed for scan %s: %s", name, scan_id, type(exc).__name__)
-            warnings.append(f"{name} failed")
-            summaries.append(
-                ScannerExecutionSummary(
-                    scanner_name=name,
-                    status="failed",
-                    finding_count=0,
-                    duration_seconds=elapsed,
-                    error="Scanner execution failed.",
-                )
-            )
-            continue
+            error = "Scanner execution failed."
+        return ScannerExecutionResult(
+            scanner_name=name, status="failed", error=error,
+            duration_seconds=round(time.perf_counter() - started, 4),
+        )
 
-        elapsed = round(time.perf_counter() - started, 4)
-        execution = coerce_scanner_result(raw_output, default_name=name, elapsed_seconds=elapsed)
-        scanner_label = execution.scanner_name or name
+    if production:
+        executions = await asyncio.gather(*(execute(name, scanner) for name, scanner in active_scanners))
+    else:
+        executions = [await execute(name, scanner) for name, scanner in active_scanners]
 
+    for execution in executions:
+        scanner_label = execution.scanner_name
+        accepted_for_scanner = 0
+        if production and execution.error:
+            # External diagnostics may contain unstructured source data.
+            safe_errors = {
+                "Scanner executable unavailable.",
+                "Semgrep requires a trusted local rules file or directory.",
+                "Scanner timed out.",
+            }
+            if execution.error not in safe_errors:
+                execution.error = "Scanner reported an execution or coverage issue."
         if execution.status == "failed":
-            msg = f"{scanner_label} failed"
+            msg = f"{scanner_label} timed out" if execution.error == "Scanner timed out." else f"{scanner_label} failed"
             if execution.error:
                 msg = f"{msg}: {execution.error}"
             warnings.append(msg)
@@ -344,53 +361,89 @@ async def run_scanners(
             warnings.append(msg)
 
         accepted_for_scanner = 0
-        if not limit_reached:
-            for item in execution.findings:
-                if len(findings) >= MAX_FINDINGS:
-                    limit_reached = True
-                    warnings.append("Finding limit reached")
-                    break
-                normalized = normalize_raw_finding(
-                    item,
-                    scanner_name=scanner_label,
-                    scan_id=scan_id,
-                    index=len(findings),
-                )
-                if normalized is not None:
-                    findings.append(normalized)
-                    accepted_for_scanner += 1
+        for item in execution.findings:
+            try:
+                normalized = normalize_raw_finding(item, scanner_name=scanner_label, scan_id=scan_id, index=len(findings))
+            except (ValueError, TypeError, OverflowError):
+                normalized = None
+            if normalized is not None:
+                findings.append(normalized)
+                accepted_for_scanner += 1
 
+        if accepted_for_scanner != len(execution.findings):
+            warnings.append(f"{scanner_label} emitted invalid findings")
         summaries.append(execution.to_summary(normalized_count=accepted_for_scanner))
 
+    if production:
+        findings, _ = deduplicate_findings(findings)
+    if len(findings) > MAX_FINDINGS:
+        findings = findings[:MAX_FINDINGS]
+        warnings.append("Finding limit reached")
+
     return findings, warnings, summaries
+
+
+async def _run_custom_worker(workspace: Path, timeout: int) -> dict:
+    # Custom rules traverse files synchronously, so an event-loop timeout alone
+    # cannot interrupt them. Run the existing static worker in a child process.
+    project = Path(__file__).resolve().parents[2]
+    entrypoint = (
+        "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+        "from app.scanners.worker_runner import main; raise SystemExit(main())"
+    )
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP", "TMPDIR") if key in os.environ}
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-B", "-X", "utf8", "-c", entrypoint, str(project),
+        "--workspace", str(workspace.resolve()), "--scanners", "custom_rules",
+        "--timeout", str(timeout), "--raw",
+        cwd=project, env=env, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except (TimeoutError, asyncio.CancelledError):
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.communicate()
+        raise
+    if process.returncode:
+        raise RuntimeError("Custom rules worker failed.")
+    return json.loads(output)["scanner_results"]["custom_rules"]
 
 
 def normalize_raw_finding(raw: object, *, scanner_name: str, scan_id: str, index: int) -> Finding | None:
     if not isinstance(raw, dict):
         return None
-    title = _text(raw.get("title"))
+    title = _text(raw.get("title") or raw.get("message"))
     rule_id = _text(raw.get("rule_id") or raw.get("ruleId") or raw.get("id"))
     if not title and not rule_id:
         return None
     scanner = _text(raw.get("scanner") or raw.get("tool") or scanner_name) or scanner_name
     tool = _text(raw.get("tool") or raw.get("scanner") or scanner_name) or scanner_name
-    raw_domain = _text(raw.get("domain"))
+    raw_domain = _text(raw.get("domain") or raw.get("canonical_domain"))
     domain = raw_domain or DEFAULT_DOMAINS.get(scanner_name.lower(), "Code Security")
-    evidence = redact_text(_text(raw.get("evidence")) or "No evidence supplied by the scanner.")
+    evidence = redact_text(BaseScanner.redact_evidence(_text(raw.get("evidence"))))
+    metadata = raw.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
     return Finding(
         id=f"{scan_id[:8]}-{index + 1:03d}",
         scanner=scanner,
         tool=tool,
-        domain=clamp_text(domain, 120),
-        rule_id=clamp_text(rule_id or "UNSPECIFIED", 80),
+        domain=clamp_text(redact_text(domain), 120),
+        rule_id=clamp_text(redact_text(rule_id) or "UNSPECIFIED", 80),
         title=clamp_text(redact_text(title or rule_id), 200),
         severity=_severity(raw.get("severity")),
         file=_relative_file(raw.get("file") or raw.get("path") or "unknown"),
         line=_line(raw.get("line")),
-        evidence=clamp_text(evidence, 2000),
+        evidence=clamp_text(evidence, 1000),
         confidence=_confidence(raw.get("confidence")),
         explanation=_optional_text(raw.get("explanation"), 2000),
-        recommendation=_optional_text(raw.get("recommendation"), 2000),
+        recommendation=_optional_text(raw.get("recommendation") or raw.get("remediation"), 2000),
+        raw_category=_optional_text(raw.get("raw_category") or raw.get("category") or raw.get("canonical_domain"), 120),
+        cwe=raw.get("cwe") or raw.get("cwe_id") or metadata.get("cwe") or metadata.get("cwe_id"),
     )
 
 
@@ -460,10 +513,9 @@ def _relative_file(value: object) -> str:
     text = _text(value).replace("\\", "/")
     while text.startswith("./"):
         text = text[2:]
-    text = text.lstrip("/")
-    if ".." in Path(text).parts or (len(text) >= 2 and text[1] == ":"):
+    if text.startswith("/") or ".." in Path(text).parts or (len(text) >= 2 and text[1] == ":"):
         text = Path(text).name
-    return clamp_text(text or "unknown", 512)
+    return clamp_text(redact_text(text) or "unknown", 512)
 
 
 def _optional_text(value: object, limit: int) -> str | None:

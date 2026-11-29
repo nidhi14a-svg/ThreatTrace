@@ -1,3 +1,6 @@
+from app.schemas.finding import canonical_domain
+
+
 def finding_matches(finding: dict, filters: dict) -> bool:
     """Apply exact, case-insensitive filters. File matching is a literal substring."""
     severities = filters.get("severity") or []
@@ -5,7 +8,7 @@ def finding_matches(finding: dict, filters: dict) -> bool:
         return False
 
     domain = filters.get("domain")
-    if domain and str(finding.get("domain", "")).lower() != domain.lower():
+    if domain and canonical_domain(str(finding.get("domain", ""))).casefold() != canonical_domain(domain).casefold():
         return False
 
     scanner = filters.get("scanner")

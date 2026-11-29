@@ -32,6 +32,8 @@ def memory_repo() -> MemoryRepository:
 def isolated_backend_state(tmp_path: Path, memory_repo: MemoryRepository) -> Generator[MemoryRepository, None, None]:
     saved = {
         "upload_directory": settings.upload_directory,
+        "workspace_base_dir": settings.workspace_base_dir,
+        "ai_allow_external_provider": settings.ai_allow_external_provider,
         "repository_backend": settings.repository_backend,
         "scanner_mode": settings.scanner_mode,
         "scan_inline": settings.scan_inline,
@@ -45,6 +47,8 @@ def isolated_backend_state(tmp_path: Path, memory_repo: MemoryRepository) -> Gen
         "max_entry_size": settings.max_entry_size,
     }
     settings.upload_directory = str(tmp_path / "uploads")
+    settings.workspace_base_dir = str(tmp_path / "workspaces")
+    settings.ai_allow_external_provider = False
     settings.repository_backend = "memory"
     settings.scanner_mode = "mock"
     settings.scan_inline = False

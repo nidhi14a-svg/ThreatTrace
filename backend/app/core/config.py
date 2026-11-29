@@ -1,3 +1,5 @@
+from pathlib import Path
+from tempfile import gettempdir
 from typing import Literal
 
 from pydantic import Field
@@ -12,7 +14,7 @@ class Settings(BaseSettings):
     mongodb_uri: str = "mongodb://mongodb:27017"
     database_name: str = "thread_trace"
     backend_port: int = 8000
-    upload_directory: str = "/tmp/thread-trace/uploads"
+    upload_directory: str = str(Path(gettempdir()) / "thread-trace" / "uploads")
     max_upload_size: int = 104857600
     max_extracted_size: int = 262144000
     max_archive_entries: int = 5000
@@ -22,14 +24,20 @@ class Settings(BaseSettings):
     repository_backend: Literal["mongodb", "memory"] = "mongodb"
     scanner_mode: Literal["production", "mock"] = "production"
     scan_inline: bool = False
-    scan_timeout_seconds: int = 300
+    scan_timeout_seconds: int = Field(default=300, ge=1)
     max_concurrent_scans: int = 2
+    workspace_base_dir: str = str(Path(gettempdir()) / "thread-trace" / "workspaces")
+    upload_ttl_seconds: int = Field(default=900, ge=60)
+    workspace_ttl_seconds: int = Field(default=1800, ge=60)
+    # Per-scanner execution budget (seconds); also honoured by in-process adapter
+    scanner_timeout_seconds: int = Field(default=60, ge=1)
     ai_enabled: bool = True
+    ai_allow_external_provider: bool = False
     ai_api_key: str | None = None
     ai_model: str | None = None
     ai_base_url: str = "https://api.openai.com/v1"
     ai_timeout_seconds: float = 20.0
-    max_ai_findings: int = 20
+    max_ai_findings: int = Field(default=20, ge=1, le=50)
     log_level: str = "INFO"
     mongodb_timeout_ms: int = Field(default=2000, ge=200)
 

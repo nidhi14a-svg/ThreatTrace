@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timezone
 from typing import Protocol
 
 from app.services.finding_filters import finding_matches
@@ -57,10 +58,14 @@ class MemoryRepository:
 
     async def get_scan(self, scan_id: str) -> dict | None:
         document = self.scans.get(scan_id)
+        expires_at = document.get("_expires_at") if document else None
+        if expires_at and expires_at <= datetime.now(timezone.utc):
+            await self.delete_scan(scan_id)
+            return None
         return copy.deepcopy(document) if document else None
 
     async def list_scans(self, *, limit: int = 50, offset: int = 0, status: str | None = None) -> list[dict]:
-        rows = list(self.scans.values())
+        rows = [row for scan_id in tuple(self.scans) if (row := await self.get_scan(scan_id)) is not None]
         if status:
             rows = [row for row in rows if row.get("status") == status]
         rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)

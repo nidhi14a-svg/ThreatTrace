@@ -108,3 +108,13 @@ def test_upload_endpoint_rejects_non_zip_and_oversized(client):
     )
     assert oversized.status_code == 413
     assert oversized.json()["success"] is False
+
+
+@pytest.mark.parametrize("names", [
+    ("src/aux.txt",), ("src/file.txt:stream",), (".git/config",),
+    ("src", "src/app.py"), ("Src/a.py", "src/b.py"),
+])
+def test_upload_rejects_windows_aliases_git_metadata_and_conflicts(client, names):
+    archive = make_zip_bytes({name: "data" for name in names})
+    response = client.post("/api/scans", files={"file": ("repo.zip", archive, "application/zip")})
+    assert response.status_code == 400

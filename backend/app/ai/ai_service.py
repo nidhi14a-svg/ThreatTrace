@@ -238,7 +238,7 @@ class AIService:
         if not self.validate_context(context):
             raise ValueError("Invalid or unsafe AI finding context.")
 
-        if settings.ai_enabled and settings.resolved_ai_api_key:
+        if settings.ai_enabled and settings.ai_allow_external_provider and settings.resolved_ai_api_key:
             try:
                 raw_results = await self._request_payload([self._context_to_payload_item(context)])
                 if raw_results:
@@ -281,8 +281,11 @@ class AIService:
             logger.info("AI explanation skipped because AI_API_KEY is not configured")
             return findings, "skipped_missing_key"
 
+        if not settings.ai_allow_external_provider:
+            return findings, "skipped_no_consent"
+
         selected = sorted(findings, key=lambda finding: SEVERITY_ORDER.get(finding.severity, 9))
-        selected = selected[: max(1, settings.max_ai_findings)]
+        selected = selected[:settings.max_ai_findings]
         limited = len(selected) < len(findings)
         try:
             raw_results = await self._request(selected)
@@ -298,8 +301,16 @@ class AIService:
 
         if raw_results is None:
             return findings, "provider_error"
-        updated = _apply_explanations(findings, raw_results)
-        if limited:
+        requested_ids = {finding.id for finding in selected}
+        accepted = [
+            item for item in raw_results
+            if str(item.get("id") or "") in requested_ids
+            and (_clean_narrative(item.get("explanation")) or _clean_narrative(item.get("recommendation")))
+        ]
+        if not accepted:
+            return findings, "provider_error"
+        updated = _apply_explanations(findings, accepted)
+        if limited or len({str(item["id"]) for item in accepted}) < len(selected):
             return updated, "completed_partial"
         return updated, "completed"
 
@@ -318,6 +329,8 @@ class AIService:
         return await self._request_payload(sanitized_items)
 
     async def _request_payload(self, sanitized_items: list[dict[str, Any]]) -> list[dict] | None:
+        if not settings.ai_allow_external_provider:
+            return None
         url = settings.ai_base_url.rstrip("/") + "/chat/completions"
         body = {
             "model": settings.resolved_ai_model,
@@ -415,8 +428,8 @@ def _apply_explanations(findings: list[Finding], results: list[dict]) -> list[Fi
         if result is None:
             updated.append(finding)
             continue
-        explanation = _clean_narrative(result.get("explanation")) or finding.explanation
-        recommendation = _clean_narrative(result.get("recommendation")) or finding.recommendation
+        explanation = finding.explanation or _clean_narrative(result.get("explanation"))
+        recommendation = finding.recommendation or _clean_narrative(result.get("recommendation"))
         updated.append(finding.model_copy(update={"explanation": explanation, "recommendation": recommendation}))
     return updated
 

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,9 +13,19 @@ from app.api.router import api_router
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.database.repository import get_repository
+from app.services.scan_service import get_scan_service
 
 logger = logging.getLogger(__name__)
 configure_logging()
+
+
+async def sweep_orphans() -> None:
+    while True:
+        try:
+            get_scan_service().sweep_orphans()
+        except OSError as exc:
+            logger.warning("Temporary-file retention sweep failed: %s", type(exc).__name__)
+        await asyncio.sleep(60)
 
 
 @asynccontextmanager
@@ -26,9 +37,12 @@ async def lifespan(_app: FastAPI):
         logger.info("Repository ready (%s)", settings.repository_backend)
     except Exception as exc:
         logger.warning("Repository startup check skipped or unavailable: %s", type(exc).__name__)
+    sweeper = asyncio.create_task(sweep_orphans())
     try:
         yield
     finally:
+        sweeper.cancel()
+        await asyncio.gather(sweeper, return_exceptions=True)
         try:
             await get_repository().close()
         except Exception as exc:
@@ -43,6 +57,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 register_exception_handlers(app)

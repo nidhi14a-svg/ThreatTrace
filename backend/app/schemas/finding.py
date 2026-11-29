@@ -4,6 +4,22 @@ from pydantic import BaseModel, field_validator, model_validator
 
 from app.core.security import clamp_text, redact_text
 
+DOMAIN_DISPLAY_MAP = {
+    "SECRETS MANAGEMENT": ("Secrets & Sensitive Information Management", "secrets"),
+    "WEB APP SECURITY": ("Code Security", "Web Application Security", "General Security", "injection", "input_validation", "other"),
+    "DEPENDENCY CVE VULNERABILITIES": ("Dependency Security", "Dependency & Configuration Security", "dependencies", "configuration"),
+    "NETWORK & TLS PROTOCOLS": ("Network Security", "Network & Communication Security", "cryptography", "logging"),
+    "AUTHENTICATION & ACCESS": ("Authentication", "Authentication & Access Control", "authentication", "authorization"),
+}
+_DOMAIN_ALIASES = {
+    alias.casefold(): label for label, aliases in DOMAIN_DISPLAY_MAP.items() for alias in (label, *aliases)
+}
+
+
+def canonical_domain(domain: str) -> str:
+    return _DOMAIN_ALIASES.get(domain.casefold(), domain)
+
+
 FindingSeverity = Literal["critical", "high", "medium", "low"]
 FindingConfidence = Literal["low", "medium", "high"]
 
@@ -141,7 +157,7 @@ def public_finding(document: dict) -> dict:
             "severity": _coerce_severity(document.get("severity")),
             "file": document.get("file") or "unknown",
             "line": document.get("line"),
-            "evidence": redact_text(raw_evidence),
+            "evidence": clamp_text(redact_text(raw_evidence), 1000),
             "confidence": _coerce_confidence(document.get("confidence")),
             "explanation": redact_text(raw_explanation) if isinstance(raw_explanation, str) else raw_explanation,
             "recommendation": (
@@ -149,8 +165,13 @@ def public_finding(document: dict) -> dict:
             ),
             "tool": document.get("tool") or document.get("scanner") or "unknown",
             "scanner": document.get("scanner") or document.get("tool"),
-            "raw_category": document.get("raw_category"),
+            "raw_category": redact_text(str(document["raw_category"])) if document.get("raw_category") else None,
             "cwe": _extract_cwe(document),
         }
     )
-    return {field: getattr(finding, field) for field in PUBLIC_FINDING_FIELDS}
+    return {
+        **{field: getattr(finding, field) for field in PUBLIC_FINDING_FIELDS},
+        "domain_display": canonical_domain(finding.domain),
+        "ruleId": finding.rule_id,
+        "remediation": finding.recommendation,
+    }

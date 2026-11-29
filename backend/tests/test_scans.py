@@ -1,9 +1,12 @@
+import os
+import time
 from pathlib import Path
 
 import pytest
 
 from app.core.config import settings
 from app.database.repository import get_repository
+from app.services.scan_service import get_scan_service
 from tests.conftest import make_zip_bytes
 
 
@@ -54,7 +57,14 @@ def test_scan_lifecycle_async_and_cleanup(client):
     scan_data = status_resp.json()["data"]
     assert scan_data["status"] == "completed"
     assert scan_data["finding_count"] >= 3
-    assert scan_data["ai_status"] == "skipped_missing_key"
+    assert scan_data["ai_status"] == "skipped_mock"
+    assert scan_data["phase"] == "completed"
+    assert scan_data["duration_seconds"] >= 0
+    assert scan_data["files_scanned"] is None
+    assert scan_data["security_score"] is None
+    assert scan_data["scanner_coverage"] == "mock"
+    assert sum(scan_data["severity_counts"].values()) == scan_data["finding_count"]
+    assert not (Path(settings.workspace_base_dir) / scan_id).exists()
     assert len(scan_data["scanner_results"]) == 1
     assert scan_data["scanner_results"][0]["status"] == "success"
 
@@ -70,6 +80,15 @@ def test_scan_lifecycle_async_and_cleanup(client):
     report_payload = report_resp.json()["data"]
     assert report_payload["scan_id"] == scan_id
     assert report_payload["report"]["summary"]["total"] == scan_data["finding_count"]
+
+    downloaded = client.get(f"/api/scans/{scan_id}/report?format=json")
+    assert downloaded.json() == report_payload
+    assert downloaded.headers["content-disposition"] == f'attachment; filename="threattrace-{scan_id}.json"'
+    pdf = client.get(f"/api/scans/{scan_id}/report?format=pdf")
+    assert pdf.status_code == 200
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.content.startswith(b"%PDF-")
+    assert client.get(f"/api/scans/{scan_id}/report?format=invalid").status_code == 422
 
     delete_resp = client.delete(f"/api/scans/{scan_id}")
     assert delete_resp.status_code == 200
@@ -113,3 +132,22 @@ def test_scan_marks_failed_when_extraction_fails(client, monkeypatch):
     assert status_resp.json()["data"]["status"] == "failed"
     assert status_resp.json()["data"]["error"] == "Scan execution failed."
     assert not (Path(settings.upload_directory) / scan_id).exists()
+
+
+def test_orphan_sweep_retains_active_and_unrelated_directories():
+    service = get_scan_service()
+    root = Path(settings.upload_directory)
+    old = root / ("a" * 32)
+    active = root / ("b" * 32)
+    unrelated = root / "unrelated"
+    for item in (old, active, unrelated):
+        item.mkdir(parents=True)
+        earlier = time.time() - settings.upload_ttl_seconds - 10
+        os.utime(item, (earlier, earlier))
+    service._active_scans.add(active.name)
+
+    service.sweep_orphans()
+
+    assert not old.exists()
+    assert active.is_dir()
+    assert unrelated.is_dir()

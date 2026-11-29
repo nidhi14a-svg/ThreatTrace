@@ -72,6 +72,11 @@ def test_findings_endpoint_filters(client):
     assert high_only.json()["data"]["total"] == 1
     assert high_only.json()["data"]["findings"][0]["domain"] == "Secrets Management"
 
+    display_filter = client.get(f"/api/scans/{scan_id}/findings", params={"domain": "SECRETS MANAGEMENT"})
+    finding, = display_filter.json()["data"]["findings"]
+    assert finding["domain_display"] == "SECRETS MANAGEMENT"
+    assert finding["ruleId"] == finding["rule_id"]
+
     multi_sev = client.get(f"/api/scans/{scan_id}/findings?severity=high,medium")
     assert multi_sev.status_code == 200
     assert multi_sev.json()["data"]["total"] == 2

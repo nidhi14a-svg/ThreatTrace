@@ -1,4 +1,7 @@
 import os
+import re
+import shutil
+import time
 import stat
 import zipfile
 from pathlib import Path
@@ -15,6 +18,8 @@ ALLOWED_CONTENT_TYPES = {
 }
 ZIP_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 READ_CHUNK = 64 * 1024
+SCAN_DIRECTORY_ID = re.compile(r"[0-9a-f]{32}")
+WINDOWS_DEVICES = re.compile(r"(?i)(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9???])")
 
 
 def content_type_allowed(content_type: str | None) -> bool:
@@ -44,6 +49,8 @@ def sanitize_original_filename(filename: str | None) -> str:
 
 
 def scan_directory(upload_root: Path, scan_id: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", scan_id):
+        raise ValueError("Invalid scan directory ID.")
     return upload_root / scan_id
 
 
@@ -57,28 +64,25 @@ def extraction_path(upload_root: Path, scan_id: str) -> Path:
 
 def cleanup_scan_files(upload_root: Path, scan_id: str) -> None:
     target = scan_directory(upload_root, scan_id)
-    if target.exists():
-        _remove_tree(target)
+    cleanup_workspace(target)
 
 
 def cleanup_workspace(workspace: Path) -> None:
-    if workspace.exists():
-        _remove_tree(workspace)
+    if workspace.is_symlink():
+        workspace.unlink(missing_ok=True)
+    elif workspace.exists():
+        shutil.rmtree(workspace)
 
 
-def _remove_tree(path: Path) -> None:
-    if path.is_symlink():
-        path.unlink(missing_ok=True)
+def sweep_scan_directories(root: Path, ttl_seconds: int, active: set[str]) -> None:
+    if not root.is_dir():
         return
-    if path.is_file():
-        path.unlink(missing_ok=True)
-        return
-    for child in sorted(path.rglob("*"), reverse=True):
-        if child.is_symlink() or child.is_file():
-            child.unlink(missing_ok=True)
-        elif child.is_dir():
-            child.rmdir()
-    path.rmdir()
+    cutoff = time.time() - ttl_seconds
+    for item in root.iterdir():
+        if item.name in active or not SCAN_DIRECTORY_ID.fullmatch(item.name):
+            continue
+        if not item.is_symlink() and item.is_dir() and item.stat().st_mtime < cutoff:
+            cleanup_workspace(item)
 
 
 def validate_zip_file(path: Path, config: Settings) -> None:
@@ -113,17 +117,12 @@ def safe_extract(archive_file: Path, destination: Path, config: Settings) -> lis
     try:
         with zipfile.ZipFile(archive_file) as archive:
             members = _validate_members(archive, config)
-            seen: set[str] = set()
             for info in members:
                 if info.is_dir():
                     target = _safe_member_path(root, info.filename)
                     target.mkdir(parents=True, exist_ok=True)
                     continue
                 relative = _relative_name(info.filename)
-                key = relative.lower()
-                if key in seen:
-                    raise UploadRejected("The archive contains duplicate entry names.")
-                seen.add(key)
                 target = _safe_member_path(root, info.filename)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 written = _write_member(archive, info, target, config, total_written)
@@ -151,17 +150,23 @@ def _validate_members(archive: zipfile.ZipFile, config: Settings) -> list[zipfil
     total_uncompressed = 0
     total_compressed = 0
     file_count = 0
-    seen: set[str] = set()
+    paths: dict[str, tuple[str, bool]] = {}
+    files: set[str] = set()
     for info in members:
         _reject_unsafe_member(info, config)
-        if info.is_dir():
-            _relative_name(info.filename)
-            continue
         relative = _relative_name(info.filename)
-        key = relative.lower()
-        if key in seen:
+        parts = relative.split("/")
+        for length in range(1, len(parts) + 1):
+            name = "/".join(parts[:length])
+            key = name.casefold()
+            entry = (name, length < len(parts) or info.is_dir())
+            if paths.setdefault(key, entry) != entry:
+                raise UploadRejected("The archive contains conflicting entry names.")
+        if info.is_dir():
+            continue
+        if key in files:
             raise UploadRejected("The archive contains duplicate entry names.")
-        seen.add(key)
+        files.add(key)
         file_count += 1
         total_uncompressed += info.file_size
         total_compressed += info.compress_size
@@ -191,7 +196,7 @@ def _reject_unsafe_member(info: zipfile.ZipInfo, config: Settings) -> None:
         ratio = info.file_size / info.compress_size
         if ratio > config.max_compression_ratio:
             raise UploadRejected("An archive entry exceeds the compression-ratio limit.")
-    _relative_name(info.filename)
+    _relative_name(info.orig_filename)
 
 
 def _is_symlink(info: zipfile.ZipInfo) -> bool:
@@ -215,7 +220,11 @@ def _relative_name(name: str) -> str:
             raise UploadRejected("The archive contains a path-traversal entry.")
         if part.endswith(" ") or part.endswith("."):
             raise UploadRejected("The archive contains an unsafe entry name.")
-        if any(ord(character) < 32 for character in part):
+        if WINDOWS_DEVICES.fullmatch(part.split(".", 1)[0].rstrip()):
+            raise UploadRejected("The archive contains a reserved device name.")
+        if part.casefold() == ".git" or re.fullmatch(r"(?i)git~[0-9]+", part):
+            raise UploadRejected("The archive contains Git metadata.")
+        if any(ord(character) < 32 or character in ':<>|"*?' for character in part):
             raise UploadRejected("The archive contains an invalid entry name.")
         parts.append(part)
     if not parts:
@@ -264,8 +273,6 @@ def _write_member(
     finally:
         if descriptor is not None:
             os.close(descriptor)
-    if written != info.file_size and info.file_size:
-        # Declared size is not trusted when the stream disagrees by growing past the limit above.
-        if written > info.file_size:
-            raise UploadRejected("An archive entry expanded beyond its declared size.")
+    if written != info.file_size:
+        raise UploadRejected("An archive entry differs from its declared size.")
     return written

@@ -44,6 +44,12 @@ class ScanStatus(BaseModel):
     ai_status: str | None = None
     warnings: list[str] = Field(default_factory=list)
     scanner_results: list[ScannerExecutionSummary] = Field(default_factory=list)
+    phase: str | None = None
+    severity_counts: dict[str, int] = Field(default_factory=dict)
+    scanner_coverage: str | None = None
+    duration_seconds: float | None = None
+    files_scanned: int | None = None
+    security_score: int | None = None
 
 
 def public_scan(document: dict) -> dict:
@@ -60,6 +66,12 @@ def public_scan(document: dict) -> dict:
             "ai_status": document.get("ai_status"),
             "warnings": document.get("warnings") or [],
             "scanner_results": document.get("scanner_results") or [],
+            "phase": document.get("phase"),
+            "severity_counts": document.get("severity_counts") or {},
+            "scanner_coverage": document.get("scanner_coverage"),
+            "duration_seconds": document.get("duration_seconds"),
+            "files_scanned": document.get("files_scanned") if document.get("scanner_coverage") else None,
+            "security_score": document.get("security_score") if document.get("scanner_coverage") == "complete" else None,
         }
     )
     return status.model_dump()
