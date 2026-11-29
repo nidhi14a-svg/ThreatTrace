@@ -2,8 +2,33 @@ from typing import Literal
 
 from pydantic import BaseModel, field_validator, model_validator
 
+from app.core.security import clamp_text, redact_text
+
 FindingSeverity = Literal["critical", "high", "medium", "low"]
 FindingConfidence = Literal["low", "medium", "high"]
+
+
+def _normalize_cwe_value(value: object) -> str | None:
+    """Normalize genuinely provided CWE metadata without fabricating missing values."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return f"CWE-{value}" if value > 0 else None
+    if isinstance(value, dict):
+        return _normalize_cwe_value(value.get("id") or value.get("cwe_id") or value.get("cwe"))
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            normalized = _normalize_cwe_value(item)
+            if normalized:
+                return normalized
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        num = int(text)
+        return f"CWE-{num}" if num > 0 else None
+    return clamp_text(redact_text(text), 120) or None
 
 
 class Finding(BaseModel):
@@ -20,6 +45,8 @@ class Finding(BaseModel):
     recommendation: str | None = None
     tool: str
     scanner: str | None = None
+    raw_category: str | None = None
+    cwe: str | None = None
 
     @field_validator("domain", mode="before")
     @classmethod
@@ -30,6 +57,19 @@ class Finding(BaseModel):
         if not text:
             raise ValueError("domain must be a non-empty string")
         return text[:120]
+
+    @field_validator("raw_category", mode="before")
+    @classmethod
+    def normalize_raw_category(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text[:120] if text else None
+
+    @field_validator("cwe", mode="before")
+    @classmethod
+    def normalize_cwe(cls, value: object) -> str | None:
+        return _normalize_cwe_value(value)
 
     @model_validator(mode="after")
     def mirror_scanner_and_tool(self) -> "Finding":
@@ -54,6 +94,8 @@ PUBLIC_FINDING_FIELDS = (
     "confidence",
     "explanation",
     "recommendation",
+    "raw_category",
+    "cwe",
 )
 
 
@@ -65,22 +107,50 @@ def _coerce_confidence(value: object) -> FindingConfidence:
     return "medium"
 
 
+def _coerce_severity(value: object) -> FindingSeverity:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"critical", "high", "medium", "low"}:
+            return lowered  # type: ignore[return-value]
+    return "low"
+
+
+def _extract_cwe(document: dict) -> object:
+    if document.get("cwe") is not None:
+        return document.get("cwe")
+    if document.get("cwe_id") is not None:
+        return document.get("cwe_id")
+    metadata = document.get("metadata")
+    if isinstance(metadata, dict):
+        return metadata.get("cwe") or metadata.get("cwe_id")
+    return None
+
+
 def public_finding(document: dict) -> dict:
+    raw_evidence = str(document.get("evidence") or "")
+    raw_title = str(document.get("title") or "Untitled finding")
+    raw_explanation = document.get("explanation")
+    raw_recommendation = document.get("recommendation")
+
     finding = Finding.model_validate(
         {
             "id": document.get("id") or "finding",
             "domain": document.get("domain") or "Code Security",
             "rule_id": document.get("rule_id") or "UNSPECIFIED",
-            "title": document.get("title") or "Untitled finding",
-            "severity": document.get("severity") or "low",
+            "title": redact_text(raw_title),
+            "severity": _coerce_severity(document.get("severity")),
             "file": document.get("file") or "unknown",
             "line": document.get("line"),
-            "evidence": document.get("evidence") or "",
+            "evidence": redact_text(raw_evidence),
             "confidence": _coerce_confidence(document.get("confidence")),
-            "explanation": document.get("explanation"),
-            "recommendation": document.get("recommendation"),
+            "explanation": redact_text(raw_explanation) if isinstance(raw_explanation, str) else raw_explanation,
+            "recommendation": (
+                redact_text(raw_recommendation) if isinstance(raw_recommendation, str) else raw_recommendation
+            ),
             "tool": document.get("tool") or document.get("scanner") or "unknown",
             "scanner": document.get("scanner") or document.get("tool"),
+            "raw_category": document.get("raw_category"),
+            "cwe": _extract_cwe(document),
         }
     )
     return {field: getattr(finding, field) for field in PUBLIC_FINDING_FIELDS}
