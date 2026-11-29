@@ -3,18 +3,19 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Upload, FileArchive, X, Shield, CheckCircle,
-  AlertCircle, ArrowRight, Terminal, Sparkles, Check
+  AlertCircle, ArrowRight, Terminal, Check
 } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
+import { createScan, getScan } from '@/lib/api';
 
 const MAX_SIZE_MB = 50;
 const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
 
 const SCAN_STEPS = [
-  'Validating ZIP archive integrity & checksums...',
+  'Uploading ZIP archive to ThreatTrace engine...',
   'Extracting AST syntax nodes & symbol graph...',
   'Executing parallel rules across 5 defense domains...',
-  'Synthesizing LLM context & remediation patches...',
+  'Synthesizing scan report & remediation context...',
 ];
 
 function FileSizeBar({ size }) {
@@ -39,6 +40,7 @@ function formatBytes(bytes) {
 export default function ScanPage() {
   const router = useRouter();
   const inputRef = useRef(null);
+  const activeRef = useRef(true);
   const [file, setFile] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState('');
@@ -48,8 +50,15 @@ export default function ScanPage() {
   const { theme } = useTheme();
   const isLight = theme === 'light';
 
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
+
   const validate = (f) => {
-    if (!f.name.endsWith('.zip')) return 'INVALID_FILE_TYPE: Only .zip archives supported.';
+    if (!f.name.toLowerCase().endsWith('.zip')) return 'INVALID_FILE_TYPE: Only .zip archives supported.';
     if (f.size > MAX_SIZE_BYTES) return `OVERSIZE_PAYLOAD: Max threshold is ${MAX_SIZE_MB} MB.`;
     return null;
   };
@@ -64,7 +73,7 @@ export default function ScanPage() {
   const onDrop = useCallback((e) => {
     e.preventDefault();
     setIsDragging(false);
-    const f = e.dataTransfer.files[0];
+    const f = e.dataTransfer.files?.[0];
     if (f) handleFile(f);
   }, [handleFile]);
 
@@ -72,50 +81,82 @@ export default function ScanPage() {
   const onDragLeave = () => setIsDragging(false);
 
   const handleSubmit = async () => {
-    if (!file) return;
+    if (!file || uploading) return;
+    setError('');
     setUploading(true);
-    setScanProgress(10);
+    setScanProgress(15);
     setScanStepIndex(0);
 
-    const scanData = {
-      scanId: 'scan-' + Date.now().toString().slice(-6),
-      projectName: file.name,
-      fileSize: formatBytes(file.size),
-      timestamp: new Date().toISOString(),
-    };
+    try {
+      let scan = await createScan(file);
+      if (!activeRef.current) return;
 
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem('tt_latest_scan', JSON.stringify(scanData));
-      } catch (e) {
-        console.error('Session storage error:', e);
+      const scanId = scan?.scan_id;
+      if (!scanId) {
+        throw new Error('Backend did not return a valid scan_id.');
       }
+
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.setItem('tt_latest_scan_id', scanId);
+          sessionStorage.setItem('tt_latest_scan', JSON.stringify({
+            scanId,
+            projectName: scan.filename ?? file.name,
+            fileSize: formatBytes(file.size),
+            timestamp: scan.created_at ?? new Date().toISOString(),
+          }));
+        } catch (e) {
+          console.error('Session storage error:', e);
+        }
+      }
+
+      if (scan.status === 'pending') {
+        setScanProgress(35);
+        setScanStepIndex(1);
+      } else if (scan.status === 'processing') {
+        setScanProgress(65);
+        setScanStepIndex(2);
+      }
+
+      while (activeRef.current && (scan.status === 'pending' || scan.status === 'processing')) {
+        await new Promise((r) => setTimeout(r, 1200));
+        if (!activeRef.current) return;
+        scan = await getScan(scanId);
+        if (!activeRef.current) return;
+
+        if (scan.status === 'processing') {
+          setScanProgress((prev) => Math.min(85, Math.max(prev + 10, 65)));
+          setScanStepIndex(2);
+        } else if (scan.status === 'completed') {
+          setScanStepIndex(3);
+          setScanProgress(95);
+        }
+      }
+
+      if (!activeRef.current) return;
+
+      if (scan.status === 'failed') {
+        setUploading(false);
+        setError(scan.error || 'Scan failed on backend.');
+        return;
+      }
+
+      setScanStepIndex(3);
+      setScanProgress(100);
+      await new Promise((r) => setTimeout(r, 250));
+      if (activeRef.current) {
+        router.push(`/dashboard?scanId=${encodeURIComponent(scanId)}`);
+      }
+    } catch (err) {
+      if (!activeRef.current) return;
+      setUploading(false);
+      setError(err?.message || 'Failed to communicate with backend scan service.');
     }
-
-    // Step-by-step simulated progress state
-    await new Promise(r => setTimeout(r, 450));
-    setScanProgress(35);
-    setScanStepIndex(1);
-
-    await new Promise(r => setTimeout(r, 550));
-    setScanProgress(70);
-    setScanStepIndex(2);
-
-    await new Promise(r => setTimeout(r, 600));
-    setScanProgress(95);
-    setScanStepIndex(3);
-
-    await new Promise(r => setTimeout(r, 450));
-    setScanProgress(100);
-
-    await new Promise(r => setTimeout(r, 200));
-    router.push('/dashboard');
   };
 
   return (
     <div className="min-h-screen text-emerald-100 pt-24 pb-16 px-4">
       <div className="max-w-2xl mx-auto">
-        {/* Header */}
         <div className="text-center mb-10">
           <div className="inline-flex items-center justify-center w-14 h-14 bg-emerald-950/60 border border-emerald-500/40 rounded-2xl mb-4 shadow-[0_0_20px_rgba(34,197,94,0.2)]">
             <Terminal className="w-7 h-7 text-emerald-400" />
@@ -131,7 +172,6 @@ export default function ScanPage() {
           </p>
         </div>
 
-        {/* Upload Card */}
         <div className="cyber-card rounded-2xl p-6 sm:p-8 relative">
           <div className="flex items-center justify-between font-mono-code text-[10px] text-emerald-400 border-b border-emerald-900/40 pb-3 mb-5">
             <span>[ARCHIVE_INGESTION_MODULE]</span>
@@ -141,7 +181,6 @@ export default function ScanPage() {
             </span>
           </div>
 
-          {/* If scanning, show high-tech scan progress state */}
           {uploading ? (
             <div className="py-8 px-4 text-center font-mono-code space-y-6">
               <div className="relative w-20 h-20 mx-auto">
@@ -158,7 +197,6 @@ export default function ScanPage() {
                 </div>
               </div>
 
-              {/* Progress Bar */}
               <div className="space-y-2 max-w-md mx-auto">
                 <div className="flex justify-between text-xs text-emerald-400">
                   <span>ANALYSIS PROGRESS</span>
@@ -172,7 +210,6 @@ export default function ScanPage() {
                 </div>
               </div>
 
-              {/* Steps Indicator */}
               <div className="bg-[#041006] p-4 rounded-xl border border-emerald-950 text-left text-xs space-y-2 max-w-md mx-auto">
                 {SCAN_STEPS.map((step, idx) => {
                   const isDone = idx < scanStepIndex;
@@ -202,12 +239,11 @@ export default function ScanPage() {
               </div>
 
               <p className="text-[11px] text-emerald-400/80 animate-pulse">
-                Redirecting to Vulnerabilities results console...
+                Waiting for backend scan completion...
               </p>
             </div>
           ) : (
             <>
-              {/* Drop Zone */}
               <div
                 onDrop={onDrop}
                 onDragOver={onDragOver}
@@ -257,12 +293,11 @@ export default function ScanPage() {
                     <p className="text-white font-semibold text-sm mb-1">
                       DROP REPOSITORY ZIP ARCHIVE OR <span className="text-emerald-400 underline decoration-emerald-500 underline-offset-4 font-bold">BROWSE</span>
                     </p>
-                    <p className="text-emerald-500 text-xs mt-1">MAX LIMIT: {MAX_SIZE_MB} MB &bull; .ZIP EXTENSION ONLY</p>
+                    <p className="text-emerald-500 text-xs mt-1">MAX LIMIT: {MAX_SIZE_MB} MB • .ZIP EXTENSION ONLY</p>
                   </div>
                 )}
               </div>
 
-              {/* Error Message */}
               {error && (
                 <div className="mt-4 flex items-center gap-2 text-red-400 font-mono-code text-xs bg-red-950/40 border border-red-500/30 rounded-xl px-4 py-3">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -270,7 +305,6 @@ export default function ScanPage() {
                 </div>
               )}
 
-              {/* Info Badges */}
               <div className="mt-5 grid sm:grid-cols-3 gap-3 font-mono-code text-[11px]">
                 {[
                   { icon: Shield, text: 'ZERO EXECUTION RISK' },
@@ -284,7 +318,6 @@ export default function ScanPage() {
                 ))}
               </div>
 
-              {/* Submit Button */}
               <button
                 type="button"
                 onClick={handleSubmit}
