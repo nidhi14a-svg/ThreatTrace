@@ -1,0 +1,193 @@
+@import "tailwindcss";
+
+:root {
+  --background: #030804;
+  --foreground: #ecfdf5;
+  --accent-green: #22c55e;
+  --neon-green: #4ade80;
+  --emerald-glow: #10b981;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  color: var(--foreground);
+  font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  overflow-x: hidden;
+  cursor: default;
+  background-color: transparent;
+}
+
+/* Light Mode Overrides */
+.light-mode-root {
+  --foreground: #0f172a;
+  color: #0f172a;
+}
+
+.light-mode-root .cyber-card {
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  box-shadow: 0 10px 30px -5px rgba(16, 185, 129, 0.12), 0 0 15px rgba(5, 150, 105, 0.06);
+  backdrop-filter: blur(16px);
+}
+
+.light-mode-root .cyber-card:hover {
+  border-color: rgba(5, 150, 105, 0.6);
+  box-shadow: 0 15px 40px -5px rgba(16, 185, 129, 0.22);
+}
+
+.light-mode-root h1, 
+.light-mode-root h2, 
+.light-mode-root h3, 
+.light-mode-root .text-white {
+  color: #0f172a !important;
+}
+
+.light-mode-root .text-emerald-100,
+.light-mode-root .text-emerald-200 {
+  color: #1e293b !important;
+}
+
+.light-mode-root .text-emerald-300 {
+  color: #047857 !important;
+}
+
+.light-mode-root .text-emerald-400 {
+  color: #047857 !important;
+}
+
+.light-mode-root .text-emerald-500 {
+  color: #065f46 !important;
+}
+
+.light-mode-root .text-emerald-600 {
+  color: #0f766e !important;
+}
+
+.light-mode-root .text-emerald-700 {
+  color: #115e59 !important;
+}
+
+/* Light mode dark-container fallbacks */
+.light-mode-root .bg-emerald-950\/80,
+.light-mode-root .bg-emerald-950\/70,
+.light-mode-root .bg-emerald-950\/60,
+.light-mode-root .bg-emerald-950\/40,
+.light-mode-root .bg-emerald-950\/30,
+.light-mode-root .bg-emerald-950\/20,
+.light-mode-root .bg-\[\#041006\],
+.light-mode-root .bg-\[\#05180c80\],
+.light-mode-root .bg-\[\#05180c70\],
+.light-mode-root .bg-\[\#05180cb3\],
+.light-mode-root .bg-\[\#051408\],
+.light-mode-root .bg-\[\#061e0e\] {
+  background-color: rgba(240, 253, 244, 0.9) !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
+}
+
+.light-mode-root .bg-\[\#020703\],
+.light-mode-root .bg-\[\#030904\],
+.light-mode-root .bg-\[\#040d07\] {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+.light-mode-root .border-emerald-500\/20,
+.light-mode-root .border-emerald-500\/25,
+.light-mode-root .border-emerald-500\/30,
+.light-mode-root .border-emerald-900\/40,
+.light-mode-root .border-emerald-900\/60,
+.light-mode-root .border-emerald-950\/60,
+.light-mode-root .border-emerald-950 {
+  border-color: rgba(16, 185, 129, 0.28) !important;
+}
+
+.light-mode-root input {
+  background-color: rgba(255, 255, 255, 0.95) !important;
+  color: #0f172a !important;
+  border-color: #86efac !important;
+}
+
+.light-mode-root input::placeholder {
+  color: #64748b !important;
+}
+
+/* Monospace font utility */
+.font-mono-code {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.font-display {
+  font-family: 'Syne', 'Space Grotesk', sans-serif;
+  letter-spacing: -0.02em;
+}
+
+/* Noise overlay */
+.noise-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 20;
+  opacity: 0.02;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%27noiseFilter%27)'/%3E%3C/svg%3E");
+}
+
+/* Translucent Cyber Glass Card with high contrast text */
+.cyber-card {
+  background: rgba(6, 22, 12, 0.65);
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.6), 0 0 20px rgba(34, 197, 94, 0.08);
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  backdrop-filter: blur(16px);
+}
+
+.cyber-card:hover {
+  border-color: rgba(74, 222, 128, 0.55);
+  box-shadow: 0 15px 40px -5px rgba(0, 0, 0, 0.8), 0 0 30px rgba(34, 197, 94, 0.22);
+  transform: translateY(-2px);
+}
+
+/* Ticker Marquee Animation */
+@keyframes ticker {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.animate-ticker {
+  display: flex;
+  width: 200%;
+  animation: ticker 25s linear infinite;
+}
+
+.animate-ticker:hover {
+  animation-play-state: paused;
+}
+
+/* Radar ping */
+@keyframes radar-sweep {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.radar-sweep {
+  animation: radar-sweep 4s linear infinite;
+  transform-origin: center;
+}
+
+/* Custom Scrollbar - Emerald Hacker Theme */
+::-webkit-scrollbar {
+  width: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #10b981;
+  border-radius: 2px;
+}
