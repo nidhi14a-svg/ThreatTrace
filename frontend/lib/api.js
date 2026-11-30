@@ -16,7 +16,11 @@ async function request(path, options = {}) {
     throw new Error(payload?.message || `Request failed with status ${res.status}`);
   }
 
-  return payload.data;
+  // Handle both wrapped responses ({ success: true, data: ... }) and direct unwrapped JSON payloads
+  if (payload && typeof payload === "object" && "data" in payload && payload.data !== undefined) {
+    return payload.data;
+  }
+  return payload;
 }
 
 export async function createScan(file) {
@@ -70,4 +74,38 @@ export async function getReport(scanId, format = "json") {
 
 export function getReportDownloadUrl(scanId, format = "json") {
   return `${API_BASE_URL}/api/scans/${encodeURIComponent(scanId)}/report?format=${encodeURIComponent(format)}`;
+}
+
+export async function downloadReport(scanId, format = "json") {
+  const query = format ? `?format=${encodeURIComponent(format)}` : "";
+  const res = await fetch(`${API_BASE_URL}/api/scans/${encodeURIComponent(scanId)}/report${query}`);
+
+  if (!res.ok) {
+    let errorMsg = `Report download failed with status ${res.status}`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.message) errorMsg = errJson.message;
+    } catch {
+      // not JSON
+    }
+    throw new Error(errorMsg);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get("content-disposition") || "";
+  let filename = `threattrace-${scanId}.${format}`;
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  if (match && match[1]) {
+    filename = match[1].trim();
+  }
+
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+  return { filename };
 }
