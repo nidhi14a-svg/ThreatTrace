@@ -357,20 +357,41 @@ class DependencyScanner(BaseScanner):
                 ),
             )
 
-        # 5. Build Command Arguments
-        cmd = [
-            self.binary_path,
-            "--json",
-            "--no-ignore",
-            "-r",
-        ]
-        if self.offline:
-            cmd.extend([
-                "--offline",
-                "--offline-vulnerabilities",
-                "--local-db-path",
-                "/app/osv-db",
-            ])
+                # 5. Build Command Arguments
+        if os.environ.get("OSV_SCANNER_CLI", "").lower() == "v2":
+            cmd = [
+                self.binary_path,
+                "scan",
+                "source",
+                "--format",
+                "json",
+                "--no-ignore",
+                "-r",
+            ]
+
+            if self.offline:
+                cmd.extend([
+                    "--offline",
+                    "--offline-vulnerabilities",
+                ])
+
+        else:
+            # Preserve the existing Docker scanner interface.
+            cmd = [
+                self.binary_path,
+                "--json",
+                "--no-ignore",
+                "-r",
+            ]
+
+            if self.offline:
+                cmd.extend([
+                    "--offline",
+                    "--offline-vulnerabilities",
+                    "--local-db-path",
+                    "/app/osv-db",
+                ])
+
         cmd.append(str(workspace_path))
 
         # 6. Execute Subprocess Asynchronously
