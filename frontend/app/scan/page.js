@@ -14,19 +14,27 @@ const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
 const SCAN_STEPS = [
   'Uploading ZIP archive to ThreatTrace engine...',
   'Extracting AST syntax nodes & symbol graph...',
-  'Executing parallel rules across 5 defense domains...',
-  'Synthesizing scan report & remediation context...',
+  'Executing parallel static rules across 5 defense domains...',
+  'Synthesizing scan report & AI remediation guidance...',
 ];
 
 function FileSizeBar({ size }) {
   const pct = Math.min((size / MAX_SIZE_BYTES) * 100, 100);
   const color = pct > 90 ? 'bg-red-500' : pct > 70 ? 'bg-amber-400' : 'bg-emerald-400';
   return (
-    <div className="w-full h-1.5 bg-emerald-950 rounded-full overflow-hidden border border-emerald-900/50">
-      <div
-        className={`h-full ${color} rounded-full transition-all duration-500 shadow-[0_0_8px_currentColor]`}
-        style={{ width: `${pct}%` }}
-      />
+    <div className="w-full space-y-1.5 mt-3 text-left">
+      <div className="flex justify-between items-center text-[10px] font-mono-code text-emerald-400">
+        <span className="font-bold tracking-wider">PAYLOAD SIZE QUOTA</span>
+        <span className="text-emerald-300 font-medium">
+          {pct.toFixed(1)}% OF {MAX_SIZE_MB}MB LIMIT
+        </span>
+      </div>
+      <div className="w-full h-1.5 bg-emerald-950 rounded-full overflow-hidden border border-emerald-900/60">
+        <div
+          className={`h-full ${color} rounded-full transition-all duration-500 shadow-[0_0_8px_currentColor]`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
     </div>
   );
 }
@@ -47,11 +55,21 @@ export default function ScanPage() {
   const [uploading, setUploading] = useState(false);
   const [scanStepIndex, setScanStepIndex] = useState(0);
   const [scanProgress, setScanProgress] = useState(0);
+  const [currentPhase, setCurrentPhase] = useState('INGESTION');
   const { theme } = useTheme();
   const isLight = theme === 'light';
 
+  // Ensure fresh, reset state whenever the page mounts or is revisited
   useEffect(() => {
     activeRef.current = true;
+    setFile(null);
+    setUploading(false);
+    setScanProgress(0);
+    setScanStepIndex(0);
+    setCurrentPhase('INGESTION');
+    setError('');
+    if (inputRef.current) inputRef.current.value = '';
+
     return () => {
       activeRef.current = false;
     };
@@ -86,6 +104,7 @@ export default function ScanPage() {
     setUploading(true);
     setScanProgress(15);
     setScanStepIndex(0);
+    setCurrentPhase('UPLOAD & INGESTION');
 
     try {
       let scan = await createScan(file);
@@ -113,9 +132,11 @@ export default function ScanPage() {
       if (scan.status === 'pending') {
         setScanProgress(35);
         setScanStepIndex(1);
+        setCurrentPhase('QUEUED (PENDING)');
       } else if (scan.status === 'processing') {
         setScanProgress(65);
         setScanStepIndex(2);
+        setCurrentPhase('STATIC ANALYSIS (PROCESSING)');
       }
 
       while (activeRef.current && (scan.status === 'pending' || scan.status === 'processing')) {
@@ -127,9 +148,11 @@ export default function ScanPage() {
         if (scan.status === 'processing') {
           setScanProgress((prev) => Math.min(85, Math.max(prev + 10, 65)));
           setScanStepIndex(2);
+          setCurrentPhase('STATIC ANALYSIS (PROCESSING)');
         } else if (scan.status === 'completed') {
           setScanStepIndex(3);
-          setScanProgress(95);
+          setScanProgress(98);
+          setCurrentPhase('SYNTHESIZING RESULTS');
         }
       }
 
@@ -141,12 +164,21 @@ export default function ScanPage() {
         return;
       }
 
+      // Scan completed: set progress to 100% and immediately trigger redirect
       setScanStepIndex(3);
       setScanProgress(100);
-      await new Promise((r) => setTimeout(r, 250));
-      if (activeRef.current) {
-        router.push(`/dashboard?scanId=${encodeURIComponent(scanId)}`);
-      }
+      setCurrentPhase('COMPLETED');
+
+      const targetUrl = `/dashboard?scanId=${encodeURIComponent(scanId)}`;
+      router.push(targetUrl);
+
+      // Safe fallback redirect in case client router push is delayed or stalled
+      setTimeout(() => {
+        if (typeof window !== 'undefined' && window.location.pathname !== '/dashboard') {
+          window.location.assign(targetUrl);
+        }
+      }, 400);
+
     } catch (err) {
       if (!activeRef.current) return;
       setUploading(false);
@@ -167,8 +199,8 @@ export default function ScanPage() {
           <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-white mb-2">
             AUDIT SOURCE CODE
           </h1>
-          <p className="font-mono-code text-xs text-emerald-300 max-w-md mx-auto">
-            Drop your project ZIP package. ThreatTrace inspects the archive against 5 cybersecurity domains with zero execution risk.
+          <p className="font-mono-code text-xs text-emerald-300 max-w-md mx-auto leading-relaxed">
+            Drop your project ZIP package. ThreatTrace inspects the archive against 5 cybersecurity domains using static analysis without executing uploaded application code.
           </p>
         </div>
 
@@ -198,15 +230,19 @@ export default function ScanPage() {
               </div>
 
               <div className="space-y-2 max-w-md mx-auto">
-                <div className="flex justify-between text-xs text-emerald-400">
-                  <span>ANALYSIS PROGRESS</span>
-                  <span className="font-bold">{scanProgress}%</span>
+                <div className="flex justify-between items-center text-xs text-emerald-400">
+                  <span className="font-bold tracking-wider">APPROXIMATE SCAN PROGRESS (ESTIMATED)</span>
+                  <span className="font-bold text-white text-sm">{scanProgress}%</span>
                 </div>
                 <div className="w-full h-2.5 bg-emerald-950/80 rounded-full overflow-hidden border border-emerald-500/30">
                   <div
                     className="h-full bg-gradient-to-r from-emerald-500 via-green-400 to-emerald-300 rounded-full transition-all duration-300 shadow-[0_0_15px_rgba(34,197,94,0.7)]"
                     style={{ width: `${scanProgress}%` }}
                   />
+                </div>
+                <div className="flex justify-between text-[10px] text-emerald-400/80 pt-1">
+                  <span>PHASE: <strong className="text-emerald-300">{currentPhase}</strong></span>
+                  <span>ESTIMATED DURATION: ~3-10s</span>
                 </div>
               </div>
 
@@ -239,7 +275,7 @@ export default function ScanPage() {
               </div>
 
               <p className="text-[11px] text-emerald-400/80 animate-pulse">
-                Waiting for backend scan completion...
+                {scanProgress >= 100 ? 'Redirecting to vulnerability dashboard...' : 'Executing static code security rules...'}
               </p>
             </div>
           ) : (
@@ -275,12 +311,14 @@ export default function ScanPage() {
                     <p className="text-white font-bold text-base mb-1 truncate max-w-xs mx-auto">
                       {file.name}
                     </p>
-                    <p className="text-emerald-400 text-xs mb-4">{formatBytes(file.size)}</p>
+                    <p className="text-emerald-400 text-xs mb-1">
+                      Payload size: <strong className="text-white">{formatBytes(file.size)}</strong>
+                    </p>
                     <FileSizeBar size={file.size} />
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); setFile(null); setError(''); }}
-                      className="mt-4 inline-flex items-center gap-1.5 text-emerald-600 hover:text-red-400 text-xs transition-colors font-medium"
+                      className="mt-4 inline-flex items-center gap-1.5 text-emerald-500 hover:text-red-400 text-xs transition-colors font-medium"
                     >
                       <X className="w-4 h-4" /> REMOVE ARCHIVE
                     </button>
@@ -307,9 +345,9 @@ export default function ScanPage() {
 
               <div className="mt-5 grid sm:grid-cols-3 gap-3 font-mono-code text-[11px]">
                 {[
-                  { icon: Shield, text: 'ZERO EXECUTION RISK' },
+                  { icon: Shield, text: 'NO CODE EXECUTION' },
                   { icon: CheckCircle, text: '5 DOMAIN EVALUATION' },
-                  { icon: Terminal, text: 'AI PATCH GENERATION' },
+                  { icon: Terminal, text: 'AI REMEDIATION GUIDANCE' },
                 ].map(({ icon: Icon, text }) => (
                   <div key={text} className="flex items-center gap-2 bg-[#041006] border border-emerald-950 rounded-xl px-3 py-2.5">
                     <Icon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />

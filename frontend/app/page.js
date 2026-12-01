@@ -41,8 +41,8 @@ const domains = [
   {
     icon: Zap,
     code: 'REMEDIATION',
-    title: 'GENERATIVE AI REMEDIATION',
-    desc: 'Translates dense scanner outputs into plain-English explanations with targeted, copy-pasteable patch suggestions.',
+    title: 'AI REMEDIATION GUIDANCE',
+    desc: 'Translates dense scanner outputs into plain-English explanations with actionable remediation steps and guidance.',
   },
 ];
 
@@ -73,7 +73,7 @@ const pipelineSteps = [
   { label: 'ZIP Ingestion', detail: 'Zero code execution unpack' },
   { label: 'AST Syntax Tree', detail: 'Symbolic pattern tracing' },
   { label: '5-Domain Scan', detail: 'Secrets, OWASP, TLS, Auth, CVE' },
-  { label: 'AI Remediation', detail: 'Instant patch generation' },
+  { label: 'AI Remediation', detail: 'Actionable guidance synthesis' },
 ];
 
 export default function Home() {
@@ -116,8 +116,8 @@ export default function Home() {
         {/* Description */}
         <p className="text-emerald-100 text-base sm:text-lg max-w-2xl mx-auto font-mono-code leading-relaxed bg-[#05180c80] p-5 rounded-2xl border border-emerald-500/20 backdrop-blur-sm mb-8">
           Upload your raw source code as a ZIP archive. ThreatTrace intercepts vulnerabilities across{' '}
-          <strong className="text-emerald-300 font-bold">5 cybersecurity domains</strong> with{' '}
-          <span className="text-emerald-300 font-semibold">zero code execution</span> and provides instant actionable AI remediation.
+          <strong className="text-emerald-300 font-bold">5 cybersecurity domains</strong> using{' '}
+          <span className="text-emerald-300 font-semibold">static analysis without executing uploaded application code</span> and provides instant actionable AI remediation guidance.
         </p>
 
         {/* Primary Call To Action Button (Audit Code) */}
@@ -153,8 +153,8 @@ export default function Home() {
             <div className="text-xs text-emerald-300 font-semibold uppercase mt-1">Scan Turnaround</div>
           </div>
           <div className="cyber-card p-4 rounded-2xl text-center">
-            <div className="text-3xl font-extrabold text-emerald-400 font-display">ZERO</div>
-            <div className="text-xs text-emerald-300 font-semibold uppercase mt-1">Execution Risk</div>
+            <div className="text-3xl font-extrabold text-emerald-400 font-display">100%</div>
+            <div className="text-xs text-emerald-300 font-semibold uppercase mt-1">No Code Execution</div>
           </div>
         </div>
 
