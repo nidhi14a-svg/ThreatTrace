@@ -1,17 +1,30 @@
 """
-AI service boundary for sanitized finding explanations and remediation.
+AI service boundary and provider integration for sanitized finding explanations and remediation.
 
 Enforces strict data minimization: external LLM providers receive only
 pre-sanitized, bounded finding-level metadata, never entire source repositories,
 raw source code files, or unredacted credentials.
 """
 
+import json
+import logging
 import re
+from collections.abc import Sequence
 from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, Field, field_validator
 
+from app.ai.prompts import SYSTEM_PROMPT, build_user_payload
+from app.core.config import settings
+from app.core.security import clamp_text, redact_text
 from app.scanners.base_scanner import BaseScanner
+from app.schemas.finding import Finding
+
+logger = logging.getLogger(__name__)
+
+_service: "AIService | None" = None
+SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 SeverityLiteral = Literal["critical", "high", "medium", "low"]
 ConfidenceLiteral = Literal["high", "medium", "low"]
@@ -19,7 +32,7 @@ ConfidenceLiteral = Literal["high", "medium", "low"]
 
 class AIFindingContext(BaseModel):
     """
-    Sanitized, bounded finding context passed to Dev B's AI service.
+    Sanitized, bounded finding context passed to the AI service.
 
     Guarantees that no repository files, unredacted secrets, or excessive
     code blocks are transmitted to external LLM providers.
@@ -75,7 +88,9 @@ class AIFindingContext(BaseModel):
     def validate_evidence_safety(cls, v: str) -> str:
         """Assert evidence length does not exceed limit and contains zero unmasked credentials."""
         if len(v) > 1000:
-            raise ValueError(f"Evidence exceeds maximum allowed AI context length of 1,000 characters (got {len(v)}).")
+            raise ValueError(
+                f"Evidence exceeds maximum allowed AI context length of 1,000 characters (got {len(v)})."
+            )
 
         # Check for unmasked AWS access keys
         if re.search(r"\bAKIA[0-9A-Z]{16}\b", v):
@@ -124,43 +139,50 @@ def create_ai_finding_context(
     Strips any extraneous repository content, full source files, or unvetted metadata.
     Applies in-memory credential redaction and evidence bounding before instantiation.
     """
-    fid = finding_id or finding_dict.get("id") or finding_dict.get("finding_id") or "find_unknown"
-    raw_evidence = finding_dict.get("evidence") or ""
+    fid = str(finding_id or finding_dict.get("id") or finding_dict.get("finding_id") or "find_unknown").strip()
+    if not fid:
+        fid = "find_unknown"
+    raw_evidence = str(finding_dict.get("evidence") or "").replace("\x00", "")
 
-    # Apply mandatory redaction and bounding
-    sanitized_evidence = BaseScanner.redact_evidence(raw_evidence)
+    # Apply scanner-level pattern redaction first so expected masks (e.g., AKIA****************)
+    # are preserved, then apply general backend credential redaction and 1,000-char bounding.
+    sanitized_evidence = redact_text(BaseScanner.redact_evidence(raw_evidence))
     bounded_evidence = BaseScanner.bound_evidence(sanitized_evidence, max_chars=1000)
 
     # Normalize severity
-    raw_sev = str(finding_dict.get("severity") or "medium").lower()
+    raw_sev = str(finding_dict.get("severity") or "medium").strip().lower()
     sev: SeverityLiteral = "medium"
     if raw_sev in ("critical", "high", "medium", "low"):
-        sev = raw_sev  # type: ignore
+        sev = raw_sev  # type: ignore[assignment]
 
     # Normalize confidence
-    raw_conf = str(finding_dict.get("confidence") or "medium").lower()
+    raw_conf = str(finding_dict.get("confidence") or "medium").strip().lower()
     conf: ConfidenceLiteral = "medium"
     if raw_conf in ("high", "medium", "low"):
-        conf = raw_conf  # type: ignore
+        conf = raw_conf  # type: ignore[assignment]
 
     # Normalize line
     line_val = finding_dict.get("line")
     line_num: int | None = None
-    if isinstance(line_val, int) and line_val >= 1:
+    if isinstance(line_val, int) and not isinstance(line_val, bool) and line_val >= 1:
         line_num = line_val
 
     # Normalize domain
-    domain_val = str(finding_dict.get("domain") or "General Security")
+    domain_val = str(finding_dict.get("domain") or "General Security").strip() or "General Security"
 
-    # Normalize rule_id and title
-    rule_id_val = str(
-        finding_dict.get("rule_id")
-        or finding_dict.get("check_id")
-        or finding_dict.get("test_id")
+    # Normalize rule_id, title, and file
+    rule_id_val = (
+        str(
+            finding_dict.get("rule_id")
+            or finding_dict.get("check_id")
+            or finding_dict.get("test_id")
+            or "rule_unknown"
+        ).strip()
         or "rule_unknown"
     )
-    title_val = str(finding_dict.get("title") or finding_dict.get("message") or rule_id_val)[:200]
-    file_val = str(finding_dict.get("file") or finding_dict.get("path") or "[UNKNOWN_FILE]")
+    raw_title = str(finding_dict.get("title") or finding_dict.get("message") or rule_id_val).strip() or rule_id_val
+    title_val = redact_text(raw_title)[:200]
+    file_val = str(finding_dict.get("file") or finding_dict.get("path") or "[UNKNOWN_FILE]").strip() or "[UNKNOWN_FILE]"
 
     return AIFindingContext(
         finding_id=fid,
@@ -177,11 +199,13 @@ def create_ai_finding_context(
 
 class AIService:
     """
-    Boundary interface for the AI explanation and remediation service.
+    Explain findings that already exist using sanitized AIFindingContext.
 
-    Managed and implemented by Dev B for LLM provider invocation.
-    Guarantees that external AI APIs only receive sanitized AIFindingContext.
+    Never adds findings and never transmits unredacted secrets or raw repositories.
     """
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | httpx.BaseTransport | None = None) -> None:
+        self._transport = transport
 
     def prepare_context(
         self,
@@ -193,32 +217,44 @@ class AIService:
 
     def validate_context(self, context: AIFindingContext) -> bool:
         """Validate that context meets all safety and bounding invariants."""
-        return bool(
-            context.finding_id
-            and context.rule_id
-            and len(context.evidence) <= 1000
-        )
+        if not (context.finding_id and context.rule_id and context.file and len(context.evidence) <= 1000):
+            return False
+        try:
+            AIFindingContext.validate_evidence_safety(context.evidence)
+        except ValueError:
+            return False
+        return True
 
     async def enrich_finding(
         self,
         context: AIFindingContext,
     ) -> AIEnrichmentResult:
         """
-        Enrich a security finding with AI-assisted explanation and recommendation.
+        Enrich a single sanitized finding context with additive explanation and recommendation.
 
-        Stub implementation for Phase 2: provides deterministic, safe fallback
-        metadata. Dev B will hook up live Gemini or OpenAI provider calls in Phase 6.
-
-        Args:
-            context: Validated, sanitized finding context.
-
-        Returns:
-            AIEnrichmentResult: Additive explanation and recommendation.
+        Uses the configured AI provider when enabled and an API key is present, falling
+        back deterministically on missing configuration or provider errors.
         """
-        # Validate boundary before dispatch
-        self.validate_context(context)
+        if not self.validate_context(context):
+            raise ValueError("Invalid or unsafe AI finding context.")
 
-        # Baseline rule-based fallback guidance
+        if settings.ai_enabled and settings.ai_allow_external_provider and settings.resolved_ai_api_key:
+            try:
+                raw_results = await self._request_payload([self._context_to_payload_item(context)])
+                if raw_results:
+                    for result in raw_results:
+                        if str(result.get("id") or "") == context.finding_id:
+                            explanation = _clean_narrative(result.get("explanation"))
+                            recommendation = _clean_narrative(result.get("recommendation"))
+                            if explanation or recommendation:
+                                return AIEnrichmentResult(
+                                    finding_id=context.finding_id,
+                                    explanation=explanation,
+                                    recommendation=recommendation,
+                                )
+            except Exception as exc:
+                logger.warning("Single-finding AI enrichment fell back to safe guidance: %s", type(exc).__name__)
+
         fallback_explanation = (
             f"This finding represents a potential {context.severity} severity issue "
             f"in {context.domain} related to {context.rule_id}. "
@@ -234,3 +270,176 @@ class AIService:
             explanation=fallback_explanation,
             recommendation=fallback_recommendation,
         )
+
+    async def explain(self, findings: list[Finding]) -> tuple[list[Finding], str]:
+        """Enrich existing findings asynchronously with additive explanation and recommendation fields."""
+        if not findings:
+            return findings, "skipped_no_findings"
+        if not settings.ai_enabled:
+            return findings, "disabled"
+        if not settings.resolved_ai_api_key:
+            logger.info("AI explanation skipped because AI_API_KEY is not configured")
+            return findings, "skipped_missing_key"
+
+        if not settings.ai_allow_external_provider:
+            return findings, "skipped_no_consent"
+
+        selected = sorted(findings, key=lambda finding: SEVERITY_ORDER.get(finding.severity, 9))
+        selected = selected[:settings.max_ai_findings]
+        limited = len(selected) < len(findings)
+        try:
+            raw_results = await self._request(selected)
+        except httpx.TimeoutException:
+            logger.error("AI provider timed out")
+            return findings, "timeout"
+        except httpx.HTTPError as exc:
+            logger.error("AI provider request failed: %s", type(exc).__name__)
+            return findings, "provider_error"
+        except Exception as exc:
+            logger.error("AI explanation failed: %s", type(exc).__name__)
+            return findings, "provider_error"
+
+        if raw_results is None:
+            return findings, "provider_error"
+        requested_ids = {finding.id for finding in selected}
+        accepted = [
+            item for item in raw_results
+            if str(item.get("id") or "") in requested_ids
+            and (_clean_narrative(item.get("explanation")) or _clean_narrative(item.get("recommendation")))
+        ]
+        if not accepted:
+            return findings, "provider_error"
+        updated = _apply_explanations(findings, accepted)
+        if limited or len({str(item["id"]) for item in accepted}) < len(selected):
+            return updated, "completed_partial"
+        return updated, "completed"
+
+    async def _request(self, findings: Sequence[Finding | AIFindingContext]) -> list[dict] | None:
+        sanitized_items: list[dict[str, Any]] = []
+        for item in findings:
+            if isinstance(item, AIFindingContext):
+                context = item
+                scanner_name = None
+            else:
+                context = self.prepare_context(item.model_dump(), finding_id=item.id)
+                scanner_name = item.scanner or item.tool
+            if not self.validate_context(context):
+                raise ValueError(f"Unsafe AI finding context rejected for finding {context.finding_id}.")
+            sanitized_items.append(self._context_to_payload_item(context, scanner=scanner_name))
+        return await self._request_payload(sanitized_items)
+
+    async def _request_payload(self, sanitized_items: list[dict[str, Any]]) -> list[dict] | None:
+        if not settings.ai_allow_external_provider:
+            return None
+        url = settings.ai_base_url.rstrip("/") + "/chat/completions"
+        body = {
+            "model": settings.resolved_ai_model,
+            "temperature": 0,
+            "max_tokens": 1600,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": build_user_payload(sanitized_items)},
+            ],
+        }
+        headers = {
+            "Authorization": f"Bearer {settings.resolved_ai_api_key}",
+            "Content-Type": "application/json",
+        }
+        timeout = httpx.Timeout(settings.ai_timeout_seconds)
+        async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
+            response = await client.post(url, json=body, headers=headers)
+        if response.status_code >= 400:
+            logger.error("AI provider returned status %s", response.status_code)
+            return None
+        return _parse_provider_body(response.json())
+
+    @staticmethod
+    def _context_to_payload_item(
+        context: AIFindingContext,
+        *,
+        scanner: str | None = None,
+    ) -> dict[str, Any]:
+        payload = context.model_dump()
+        payload["id"] = context.finding_id
+        if scanner:
+            payload["scanner"] = scanner
+        return payload
+
+
+def get_ai_service() -> AIService:
+    global _service
+    if _service is None:
+        _service = AIService()
+    return _service
+
+
+def set_ai_service(service: AIService | None) -> None:
+    global _service
+    _service = service
+
+
+def _parse_provider_body(payload: object) -> list[dict] | None:
+    if not isinstance(payload, dict):
+        return None
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    if not isinstance(message, dict):
+        return None
+    content = message.get("content")
+    parsed = _decode_content(content)
+    if not isinstance(parsed, dict):
+        return None
+    results = parsed.get("results")
+    if not isinstance(results, list):
+        return None
+    return [item for item in results if isinstance(item, dict)]
+
+
+def _decode_content(content: object) -> dict | None:
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return decoded if isinstance(decoded, dict) else None
+
+
+def _apply_explanations(findings: list[Finding], results: list[dict]) -> list[Finding]:
+    allowed = {finding.id: finding for finding in findings}
+    explanations: dict[str, dict] = {}
+    for result in results:
+        finding_id = str(result.get("id") or "")
+        if finding_id in allowed and finding_id not in explanations:
+            explanations[finding_id] = result
+    updated: list[Finding] = []
+    for finding in findings:
+        result = explanations.get(finding.id)
+        if result is None:
+            updated.append(finding)
+            continue
+        explanation = finding.explanation or _clean_narrative(result.get("explanation"))
+        recommendation = finding.recommendation or _clean_narrative(result.get("recommendation"))
+        updated.append(finding.model_copy(update={"explanation": explanation, "recommendation": recommendation}))
+    return updated
+
+
+def _clean_narrative(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    sanitized = redact_text(BaseScanner.redact_evidence(stripped))
+    text = clamp_text(sanitized, 2000)
+    return text or None
