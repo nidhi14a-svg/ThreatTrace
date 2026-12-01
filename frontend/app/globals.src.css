@@ -78,6 +78,7 @@ body {
 .light-mode-root .bg-emerald-950\/30,
 .light-mode-root .bg-emerald-950\/20,
 .light-mode-root .bg-\[\#041006\],
+.light-mode-root .bg-\[\#041409\],
 .light-mode-root .bg-\[\#05180c80\],
 .light-mode-root .bg-\[\#05180c70\],
 .light-mode-root .bg-\[\#05180cb3\],
@@ -89,6 +90,7 @@ body {
 
 .light-mode-root .bg-\[\#020703\],
 .light-mode-root .bg-\[\#030904\],
+.light-mode-root .bg-\[\#030e06\],
 .light-mode-root .bg-\[\#040d07\] {
   background-color: #f8fafc !important;
   border-color: #cbd5e1 !important;
@@ -105,7 +107,8 @@ body {
   border-color: rgba(16, 185, 129, 0.28) !important;
 }
 
-.light-mode-root input {
+.light-mode-root input,
+.light-mode-root select {
   background-color: rgba(255, 255, 255, 0.95) !important;
   color: #0f172a !important;
   border-color: #86efac !important;
@@ -122,7 +125,8 @@ body {
 
 .font-display {
   font-family: 'Syne', 'Space Grotesk', sans-serif;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
 }
 
 /* Noise overlay */
