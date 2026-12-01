@@ -129,7 +129,7 @@ export default function VulnerabilitiesPage() {
         const urlId = params.get('scanId');
         const sessionId = sessionStorage.getItem('tt_latest_scan_id');
 
-        // Check if urlId or sessionId exists in scans list, or use first scan
+        // Check if urlId or sessionId exists in scans list, or fall back to first scan
         if (urlId && scans.some((s) => s.scan_id === urlId)) {
           activeId = urlId;
         } else if (sessionId && scans.some((s) => s.scan_id === sessionId)) {
@@ -138,6 +138,12 @@ export default function VulnerabilitiesPage() {
           activeId = scans[0].scan_id;
         } else {
           activeId = null;
+          if (urlId) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('scanId');
+            window.history.replaceState(null, '', url.pathname + (url.search ? url.search : ''));
+          }
+          sessionStorage.removeItem('tt_latest_scan_id');
         }
       }
 
@@ -213,15 +219,15 @@ export default function VulnerabilitiesPage() {
   const rawScore = scanMeta?.security_score;
   const hasNumericScore = typeof rawScore === 'number' && !Number.isNaN(rawScore);
   const securityScore = hasNumericScore ? rawScore : null;
+  const normalizedStatus = String(scanMeta?.status ?? '').toLowerCase();
 
   // Status text inside the circular gauge
   const scoreStatusText = useMemo(() => {
     if (securityScore !== null) return String(securityScore);
-    const status = scanMeta?.status;
-    if (status === 'completed') return 'Unavailable';
-    if (status === 'failed') return 'Failed';
+    if (normalizedStatus === 'completed') return 'Unavailable';
+    if (normalizedStatus === 'failed') return 'Failed';
     return 'Pending';
-  }, [securityScore, scanMeta?.status]);
+  }, [securityScore, normalizedStatus]);
 
   const filteredFindings = useMemo(() => {
     return findings.filter((f) => {
@@ -333,20 +339,88 @@ export default function VulnerabilitiesPage() {
 
   const scoreBadge = useMemo(() => {
     if (securityScore === null) {
-      const isCompleted = scanMeta?.status === 'completed';
+      if (normalizedStatus === 'completed') {
+        return {
+          label: 'SCORE UNAVAILABLE',
+          darkColor: 'text-amber-300',
+          darkBg: 'bg-amber-950/80',
+          darkBorder: 'border-amber-500/40',
+          lightColor: 'text-amber-800',
+          lightBg: 'bg-amber-100',
+          lightBorder: 'border-amber-300',
+          stroke: '#f59e0b',
+        };
+      }
+      if (normalizedStatus === 'failed') {
+        return {
+          label: 'SCAN FAILED',
+          darkColor: 'text-red-300',
+          darkBg: 'bg-red-950/80',
+          darkBorder: 'border-red-500/40',
+          lightColor: 'text-red-800',
+          lightBg: 'bg-red-100',
+          lightBorder: 'border-red-300',
+          stroke: '#ef4444',
+        };
+      }
       return {
-        label: isCompleted ? 'COVERAGE INCOMPLETE' : 'PENDING EVALUATION',
-        color: isCompleted ? 'text-amber-400' : 'text-emerald-400',
-        bg: isCompleted ? 'bg-amber-950/80' : 'bg-emerald-950/80',
-        border: isCompleted ? 'border-amber-500/40' : 'border-emerald-500/40',
-        stroke: isCompleted ? '#f59e0b' : '#10b981',
+        label: 'SCORE PENDING',
+        darkColor: 'text-emerald-300',
+        darkBg: 'bg-emerald-950/80',
+        darkBorder: 'border-emerald-500/40',
+        lightColor: 'text-emerald-800',
+        lightBg: 'bg-emerald-100',
+        lightBorder: 'border-emerald-300',
+        stroke: '#10b981',
       };
     }
-    if (securityScore >= 90) return { label: 'EXCELLENT', color: 'text-emerald-400', bg: 'bg-emerald-950/80', border: 'border-emerald-400', stroke: '#10b981' };
-    if (securityScore >= 80) return { label: 'GOOD', color: 'text-green-400', bg: 'bg-green-950/80', border: 'border-green-400', stroke: '#22c55e' };
-    if (securityScore >= 65) return { label: 'MODERATE RISK', color: 'text-amber-400', bg: 'bg-amber-950/80', border: 'border-amber-400', stroke: '#f59e0b' };
-    return { label: 'CRITICAL RISK', color: 'text-red-400', bg: 'bg-red-950/80', border: 'border-red-400', stroke: '#ef4444' };
-  }, [securityScore, scanMeta?.status]);
+    if (securityScore >= 90) {
+      return {
+        label: 'EXCELLENT',
+        darkColor: 'text-emerald-400',
+        darkBg: 'bg-emerald-950/80',
+        darkBorder: 'border-emerald-400',
+        lightColor: 'text-emerald-800',
+        lightBg: 'bg-emerald-100',
+        lightBorder: 'border-emerald-300',
+        stroke: '#10b981',
+      };
+    }
+    if (securityScore >= 80) {
+      return {
+        label: 'GOOD',
+        darkColor: 'text-green-400',
+        darkBg: 'bg-green-950/80',
+        darkBorder: 'border-green-400',
+        lightColor: 'text-emerald-800',
+        lightBg: 'bg-emerald-100',
+        lightBorder: 'border-emerald-300',
+        stroke: '#22c55e',
+      };
+    }
+    if (securityScore >= 65) {
+      return {
+        label: 'MODERATE RISK',
+        darkColor: 'text-amber-400',
+        darkBg: 'bg-amber-950/80',
+        darkBorder: 'border-amber-400',
+        lightColor: 'text-amber-800',
+        lightBg: 'bg-amber-100',
+        lightBorder: 'border-amber-300',
+        stroke: '#f59e0b',
+      };
+    }
+    return {
+      label: 'CRITICAL RISK',
+      darkColor: 'text-red-400',
+      darkBg: 'bg-red-950/80',
+      darkBorder: 'border-red-400',
+      lightColor: 'text-red-800',
+      lightBg: 'bg-red-100',
+      lightBorder: 'border-red-300',
+      stroke: '#ef4444',
+    };
+  }, [securityScore, normalizedStatus]);
 
   const circumference = 2 * Math.PI * 45;
   const strokeDashoffset = securityScore !== null
@@ -359,7 +433,16 @@ export default function VulnerabilitiesPage() {
     scanMeta?.duration_seconds !== null && scanMeta?.duration_seconds !== undefined
       ? `${scanMeta.duration_seconds}s`
       : 'N/A';
-  const statusDisplay = String(scanMeta?.status ?? 'pending').toUpperCase();
+  const coverageDisplay =
+    scanMeta?.scanner_coverage ?? (normalizedStatus === 'completed' ? 'Unavailable' : 'Pending');
+  const statusDisplay = loading && !scanMeta
+    ? 'LOADING'
+    : String(scanMeta?.status ?? 'pending').toUpperCase();
+  const scanIdPillText = scanId
+    ? `ID: ${scanId}`
+    : loading
+    ? 'RESOLVING SCAN...'
+    : 'NO SCAN SELECTED';
 
   return (
     <div className="min-h-screen text-emerald-100 pt-24 pb-20 px-4 sm:px-6 lg:px-8">
@@ -394,7 +477,7 @@ export default function VulnerabilitiesPage() {
                 </span>
                 <span className="text-emerald-700">•</span>
                 <span className="bg-emerald-950/80 text-emerald-300 px-2.5 py-0.5 rounded border border-emerald-500/30 font-bold">
-                  {scanId ? `ID: ${scanId}` : 'NO SCAN SELECTED'}
+                  {scanIdPillText}
                 </span>
 
                 {/* Accessible Scan History Dropdown */}
@@ -428,11 +511,13 @@ export default function VulnerabilitiesPage() {
                   <FileArchive className="w-5 h-5 text-emerald-400" />
                 </div>
                 <div className="min-w-0">
-                  <h1 className="font-display font-extrabold text-2xl sm:text-3xl text-white tracking-tight truncate">
-                    {loading ? 'LOADING SCAN...' : projectName}
+                  <h1 className="font-display font-extrabold text-2xl sm:text-3xl text-white tracking-normal truncate">
+                    {loading && !scanMeta ? 'LOADING SCAN...' : projectName}
                   </h1>
                   <p className="font-mono-code text-xs text-emerald-300 truncate">
-                    FILES SCANNED: {filesScannedDisplay} • DURATION: {durationDisplay} • COVERAGE: {scanMeta?.scanner_coverage ?? 'Pending'}
+                    {loading && !scanMeta
+                      ? 'Connecting to ThreatTrace scan service...'
+                      : `FILES SCANNED: ${filesScannedDisplay} • DURATION: ${durationDisplay} • COVERAGE: ${coverageDisplay}`}
                   </p>
                 </div>
               </div>
@@ -490,6 +575,16 @@ export default function VulnerabilitiesPage() {
           </div>
         </div>
 
+        {/* Loading State before scan resolves */}
+        {loading && !scanId && (
+          <div className="cyber-card rounded-3xl p-12 text-center font-mono-code space-y-3 border border-emerald-500/30">
+            <div className="w-10 h-10 rounded-full border-2 border-emerald-900/60 border-t-emerald-400 animate-spin mx-auto" />
+            <p className="text-xs text-emerald-300 font-bold tracking-wider">
+              LOADING SCAN RESULTS FROM BACKEND...
+            </p>
+          </div>
+        )}
+
         {/* Empty State when no scans exist */}
         {!loading && !scanId && (
           <div className="cyber-card rounded-3xl p-12 text-center font-mono-code space-y-4 border border-emerald-500/30">
@@ -512,92 +607,99 @@ export default function VulnerabilitiesPage() {
         {/* Security Score & Summary Card */}
         {scanId && (
           <div className="cyber-card rounded-3xl p-6 sm:p-8 relative overflow-hidden border border-emerald-500/30">
-            <div className="flex flex-col md:flex-row items-center justify-between gap-8">
-              <div className="flex items-center gap-6 sm:gap-8 w-full md:w-auto">
-                {/* Circular Score Gauge - Scaled to prevent text overlap */}
-                <div className="relative w-32 h-32 flex items-center justify-center shrink-0">
-                  <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
-                    <circle
-                      cx="50"
-                      cy="50"
-                      r="45"
-                      stroke={isLight ? '#e2e8f0' : '#082012'}
-                      strokeWidth="8"
-                      fill="transparent"
-                    />
-                    <circle
-                      cx="50"
-                      cy="50"
-                      r="45"
-                      stroke={scoreBadge.stroke}
-                      strokeWidth="8"
-                      strokeDasharray={circumference}
-                      strokeDashoffset={strokeDashoffset}
-                      strokeLinecap="round"
-                      fill="transparent"
-                      className="transition-all duration-1000 ease-out"
-                    />
-                  </svg>
+            <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] items-center gap-6 sm:gap-8">
+              {/* Circular Score Gauge */}
+              <div className="relative w-36 h-36 mx-auto sm:mx-0 flex items-center justify-center shrink-0">
+                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="45"
+                    stroke={isLight ? '#e2e8f0' : '#082012'}
+                    strokeWidth="8"
+                    fill="transparent"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="45"
+                    stroke={scoreBadge.stroke}
+                    strokeWidth="8"
+                    strokeDasharray={circumference}
+                    strokeDashoffset={strokeDashoffset}
+                    strokeLinecap="round"
+                    fill="transparent"
+                    className="transition-all duration-1000 ease-out"
+                  />
+                </svg>
 
-                  <div className="absolute inset-0 flex flex-col items-center justify-center font-mono-code text-center px-2">
-                    {securityScore !== null ? (
-                      <>
-                        <span className={`font-display font-black text-3xl sm:text-4xl leading-none ${
-                          isLight ? 'text-slate-900' : 'text-white'
-                        }`}>
-                          {securityScore}
-                        </span>
-                        <span className="text-[10px] text-emerald-400 font-bold mt-1">/ 100</span>
-                      </>
-                    ) : (
-                      <span className="text-[11px] font-extrabold tracking-wider uppercase text-emerald-300 text-center leading-tight">
-                        {scoreStatusText}
+                <div className="absolute inset-0 flex flex-col items-center justify-center font-mono-code text-center px-3">
+                  {securityScore !== null ? (
+                    <>
+                      <span className={`font-display font-black text-3xl sm:text-4xl leading-none ${
+                        isLight ? 'text-slate-900' : 'text-white'
+                      }`}>
+                        {securityScore}
                       </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 font-mono-code min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded border uppercase ${
-                      isLight
-                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                        : `${scoreBadge.bg} ${scoreBadge.color} ${scoreBadge.border}`
+                      <span className="text-[11px] text-emerald-400 font-bold mt-1.5">/ 100</span>
+                    </>
+                  ) : (
+                    <span className={`text-xs font-bold tracking-wide text-center leading-snug ${
+                      isLight ? scoreBadge.lightColor : scoreBadge.darkColor
                     }`}>
-                      {scoreBadge.label}
+                      {scoreStatusText}
                     </span>
-                    <span className="text-[11px] text-emerald-400 font-bold">
-                      TOTAL FINDINGS: {counts.total}
-                    </span>
-                  </div>
-
-                  <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-white truncate">
-                    CODEBASE SECURITY SCORE
-                  </h2>
-
-                  <p className="text-xs text-emerald-200 max-w-lg leading-relaxed">
-                    {securityScore === null
-                      ? scanMeta?.status === 'completed'
-                        ? 'Security score is Unavailable because scanner coverage was incomplete or mock.'
-                        : 'Security score is Pending until backend scanner coverage completes.'
-                      : `Found ${counts.critical} Critical and ${counts.high} High severity issues across scanned files.`}
-                  </p>
-
-                  {/* Manual Resolution Notice: Explain rescan requirement */}
-                  {resolvedIds.length > 0 && (
-                    <div className="mt-2.5 flex items-start gap-2 bg-[#041409] border border-emerald-500/30 rounded-xl p-2.5 text-[11px] text-emerald-300 max-w-lg">
-                      <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <div>
-                        <span className="font-bold text-white">
-                          {resolvedIds.length} finding(s) marked resolved locally.
-                        </span>{' '}
-                        <span>
-                          Manual resolution is for local tracking only. A rescan is required to verify code remediation and update the official security score.
-                        </span>
-                      </div>
-                    </div>
                   )}
                 </div>
+              </div>
+
+              {/* Score Details & Heading */}
+              <div className="space-y-3 font-mono-code min-w-0">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <span className={`text-[11px] font-extrabold px-2.5 py-1 rounded border uppercase tracking-wider ${
+                    isLight
+                      ? `${scoreBadge.lightBg} ${scoreBadge.lightColor} ${scoreBadge.lightBorder}`
+                      : `${scoreBadge.darkBg} ${scoreBadge.darkColor} ${scoreBadge.darkBorder}`
+                  }`}>
+                    {scoreBadge.label}
+                  </span>
+                  <span className="text-xs text-emerald-400 font-bold tracking-wide">
+                    TOTAL FINDINGS: {counts.total}
+                  </span>
+                </div>
+
+                <h2 className="font-display font-bold text-xl sm:text-2xl lg:text-[26px] text-white tracking-normal leading-snug break-words">
+                  CODEBASE SECURITY SCORE
+                </h2>
+
+                <p className="text-xs sm:text-[13px] text-emerald-200 max-w-2xl leading-relaxed">
+                  {securityScore === null
+                    ? normalizedStatus === 'completed'
+                      ? 'Security score is Unavailable for this completed scan because scanner coverage is incomplete or running in mock mode.'
+                      : normalizedStatus === 'failed'
+                      ? 'Security score is unavailable because the scan failed before completion.'
+                      : 'Security score is Pending until backend scanner coverage completes.'
+                    : `Found ${counts.critical} Critical and ${counts.high} High severity issues across scanned files.`}
+                </p>
+
+                {/* Manual Resolution Notice: Explain rescan requirement */}
+                {resolvedIds.length > 0 && (
+                  <div className={`mt-2 flex items-start gap-2.5 rounded-xl p-3 text-[11px] max-w-2xl border ${
+                    isLight
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-[#041409] border-emerald-500/30 text-emerald-300'
+                  }`}>
+                    <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div className="leading-relaxed">
+                      <span className={`font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                        {resolvedIds.length} finding(s) marked resolved locally.
+                      </span>{' '}
+                      <span>
+                        Manual resolution is for local UI tracking only and does not alter the security score. Run a new scan to verify fixes and update the score.
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
